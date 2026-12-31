@@ -1,6 +1,6 @@
 """Kabın içinde tek projeyi ölçer: `proje.py AD [KURAL]`. Her adımdan sonra o ana kadarki
 sonucu bir satır JSON yazar; süre dolarsa son satır geçerlidir. Ağ yoktur."""
-import glob, json, os, re, shutil, statistics, subprocess, sys, threading, time, urllib.request
+import glob, json, os, re, shutil, statistics, subprocess, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, "/arac/bench/kemal-test")
@@ -127,6 +127,12 @@ def cpu(pid):
     return sum(map(int, open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
 
 
+def high_water(pid):
+    """En çok kullandığı bellek, KB. `ru_maxrss` olmaz: onu başlatan Python'unkini de sayar."""
+    found = re.search(r"VmHWM:\s*(\d+)", open(f"/proc/{pid}/status").read())
+    return int(found[1]) if found else 0
+
+
 def spread(values):
     return {"median": round(statistics.median(values), 2), "min": round(min(values), 2), "max": round(max(values), 2), "all": [round(v, 2) for v in values]}
 
@@ -172,8 +178,7 @@ def bench(seconds=2, rounds=5):
                         return tell(bench_said=f"{kind} {route}: Non-2xx")
                     took.setdefault((route, kind), []).append(spent * 10000 / int(re.search(r"(\d+) requests in", text)[1]))
                     rate.setdefault((route, kind), []).append(float(re.search(r"Requests/sec:\s*([\d.]+)", text)[1]))
-                peak = int(re.search(r"VmHWM:\s*(\d+)", open(f"/proc/{server.pid}/status").read())[1])
-                apps[kind]["peak_kb"] = max(peak, apps[kind].get("peak_kb", 0))
+                apps[kind]["peak_kb"] = max(high_water(server.pid), apps[kind].get("peak_kb", 0))
             except (OSError, TypeError) as e:
                 return tell(bench_said=f"{kind}: {e}")
             finally:
@@ -185,7 +190,7 @@ def bench(seconds=2, rounds=5):
 
 def programs(rounds=11):
     """`tur/hiz`: Crystal'de yazılı küçük programlar, araçla çevrilmiş hâlleriyle dönüşümlü.
-    Çıktısı farklı olanın süresi yazılmaz. Süre ve bellek çekirdeğin sayımıdır (`wait4`)."""
+    Çıktısı farklı olanın süresi yazılmaz. Süre çekirdeğin sayımıdır (`wait4`)."""
     made = []
     for path in sorted(glob.glob(SRC + "/src/*.cr")):
         name = os.path.basename(path)[:-3]
@@ -205,15 +210,17 @@ def programs(rounds=11):
             for kind in spent:
                 with open("/w/cikti.txt", "w+b") as out:
                     p = subprocess.Popen([f"/w/{name}-{kind}"], stdout=out, stderr=subprocess.STDOUT)
-                    timer = threading.Timer(60, p.kill)
-                    timer.start()
-                    _, status, used = os.wait4(p.pid, 0)
+                    ends, over = time.time() + 60, 0
+                    while not over:
+                        peak[kind] = max(peak[kind], high_water(p.pid))
+                        if time.time() > ends:
+                            p.kill()
+                        time.sleep(0.005)
+                        over, status, used = os.wait4(p.pid, os.WNOHANG)
                     p.returncode = status
-                    timer.cancel()
                     out.seek(0)
                     outputs[kind] = f"{out.read(500).decode('utf8', 'replace').strip()} (exit {status})"
                 spent[kind].append(used.ru_utime + used.ru_stime)
-                peak[kind] = max(peak[kind], used.ru_maxrss)
             if outputs["crystal"] != outputs["iyi"]:
                 row["said"] = f"different output: Crystal {outputs['crystal']!r}, iyi {outputs['iyi']!r}"
                 break
