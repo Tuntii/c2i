@@ -55,6 +55,8 @@ def measure(name, repo, tag, sha, rules):
 
 def boxed(name, rules, seconds):
     box = f"iyi-tur-{name}"
+    # Yarıda kesilen turdan kalan kap adı tutar; kilit bizde, başkasının olamaz.
+    subprocess.run(["docker", "rm", "-f", box], capture_output=True)
     p = subprocess.Popen(["docker", "run", *LIMITS, "--name", box, "--network", "none", "-v", f"{HOME}/kaynak:/src:ro", "-v", f"{HOME}/arac:/arac:ro",
                           IMAGE, "python3", "/arac/tur/proje.py", name, *rules], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     timer = threading.Timer(seconds, lambda: subprocess.run(["docker", "kill", box], capture_output=True))
