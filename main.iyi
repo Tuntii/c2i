@@ -15,7 +15,7 @@ import ecr::{with_templates}
 import bangs::{bangs, with_bangs}
 import mend::{with_import}
 import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
-import extend::{absorbed, extended, reaches?, unwrapped, without}
+import extend::{absorbed, extended, reachable, reaches?, unwrapped, without}
 import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names}
 
 AGENT  = {{ read_file("rules/ajan.md") }}
@@ -223,7 +223,7 @@ def reopen(into : String, rules : Rules) : Array(String)
       end
     end
   end
-  texts.each { |name, text| save "#{root}#{name}.iyi", text }
+  texts.each { |name, text| save "#{root}#{name}.iyi", reachable(text, qualified(name)) }
   left
 end
 

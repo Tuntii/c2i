@@ -1,6 +1,6 @@
 module extend_test
 
-import extend::{absorbed, extended, reaches?, unwrapped, without}
+import extend::{absorbed, extended, reachable, reaches?, unwrapped, without}
 
 CONTEXT = "class HTTP::Server\n  class Context\n    KINDS = [Nil, String]\n\n    macro finished\n      alias StoreTypes = Union({{ KINDS.splat }})\n      @store : Hash(String, StoreTypes)?\n    end\n\n    # Yorum.\n    def params\n      @params ||= begin\n        Parser.new(@request)\n      end\n    end\n\n    def params? : Parser?\n      @params\n    end\n\n    def get(name : String)\n      @store.try &.[name]?\n    end\n  end\nend\n"
 
@@ -12,6 +12,13 @@ test "a reopened type becomes a trait and its fields a state" do
   assert_includes(made.text, "pub class ContextState < HTTPAttachment\n  property store : Hash(String, StoreTypes)? = nil\n  property params : Parser? = nil\nend")
   assert_includes(made.text, "  # Yorum.\n  def params\n    context_state.params ||= begin\n      Parser.new(self.request)\n    end\n  end")
   assert_includes(made.text, "impl ContextExtra for HTTP::Server::Context\nend")
+end
+
+test "a field that starts as an empty hash or array is carried" do
+  made = extended("class R\n  @kept = {} of String => Array(Int32)\n  @seen = [] of String\n\n  def go(a : String)\n    @kept[a]\n  end\nend\n", ["R"], [] of String)
+  assert_eq([] of String, made.left)
+  assert_includes(made.text, "  property kept : Hash(String, Array(Int32)) = {} of String => Array(Int32)\n  property seen : Array(String) = [] of String\n")
+  assert_includes(made.text, "    r_state.kept[a]")
 end
 
 test "what cannot be carried is named" do
@@ -39,6 +46,11 @@ test "a missing type made in place stops there too" do
   made = without("def gzip(on)\n  use HTTP::F.new(1) if on # HTTP::F.new\nend\nMy::HTTP::F.new", {"HTTP::F" => "neden"})
   assert_eq("def gzip(on)\n  use (raise \"HTTP::F iyi'ye çevrilmedi: neden\") if on # HTTP::F.new\nend\nMy::HTTP::F.new", made.text)
   assert_eq(["HTTP::F.new"], made.names)
+end
+
+test "a macro names its own inner module in full" do
+  given = "module k\nmodule Hand\n  macro only(a)\n    # Hand.x\n    Hand.add({{a}})\n    K::Hand.add\n  end\n  def y\n    Hand.z\n  end\nend"
+  assert_eq("module k\nmodule Hand\n  macro only(a)\n    # Hand.x\n    K::Hand.add({{a}})\n    K::Hand.add\n  end\n  def y\n    Hand.z\n  end\nend", reachable(given, "K"))
 end
 
 test "a root module left inside does not hide the root" do

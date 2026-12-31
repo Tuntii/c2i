@@ -85,8 +85,11 @@ def by_file(rows):
         log = open(f"{OUT}/olcum/{name}.log", encoding="utf8").read()
         dropped = re.findall(r"^DERLENMEDI (.*?) :: (.*)$", log, flags=re.M)
         rest = re.sub(r"^DERLENMEDI .*\n", "", log, flags=re.M).strip()
+        stuck = re.search(r"^TAKILDI: (.*)\n?", rest, flags=re.M)
+        if stuck:
+            rest = f"{stuck[1]}\n{rest.replace(stuck[0], '')}"
         made.append({"name": name, "tests": total, "passed": passed, "failed": failed, "dropped": [[a[:120], b[:250]] for a, b in dropped[:150]],
-                     "said": rest[:3000] if passed < total and (failed or not dropped) else ""})
+                     "said": rest[:3000] if passed < total and (failed or stuck or not dropped) else ""})
     return made
 
 
@@ -99,7 +102,7 @@ def tests():
         step("smoke", since)
         tell(smoke=said["smoke"] and live, smoke_said=said["smoke_said"] or ("" if live else text.strip()[-1500:]))
         since = time.time()
-        text = run(sys.executable, "/arac/bench/kemal-test/kos.py", SRC, OUT, TESTS, timeout=900)[1]
+        text = run(sys.executable, "/arac/bench/kemal-test/kos.py", SRC, OUT, TESTS, timeout=1800)[1]
         rows = [(n, int(t), int(p), int(f)) for n, t, p, f in re.findall(r"^(\S+): (\d+) test, (\d+) geçti, (\d+) kaldı", text, flags=re.M)]
         whole = "TOPLAM" in text
     else:

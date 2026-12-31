@@ -18,6 +18,7 @@ LEFT_OUT = {"all"}
 # Kemal'in değil bizim testlerimiz, gerçek sunucuda: `kos.py ... duman canli`.
 OWN = ("duman", "canli")
 TEST = re.compile(r'^\s*test "', re.M)
+LIMIT = 150  # saniye; sunucu yüklüyken tek dosyanın derlemesi 50 saniyeyi aşıyor
 # Dosyanın kendi modülü küçük harflidir, testin malzemesi olan `module GuardRules` değil.
 FILE = re.compile(r"module [a-z]")
 OPENS = re.compile(r"(^(test |module |class |struct |def |private |abstract |describe )|\bdo( \|.*\|)?$|[({[]$)")
@@ -66,12 +67,12 @@ def without(lines, numbers):
 def measure(out, name):
     path = f"{out}/{name}_test.iyi"
     text = open(path, encoding="utf8").read()
-    total, dropped, stuck = len(TEST.findall(text)), [], "110 turda bitmedi"
+    total, dropped, stuck = len(TEST.findall(text)), [], "still not building after 110 rounds"
     for _ in range(110):
         try:
-            ran = subprocess.run(["iyi", "test", f"{name}_test.iyi"], capture_output=True, timeout=50, cwd=out)
+            ran = subprocess.run(["iyi", "test", f"{name}_test.iyi"], capture_output=True, timeout=LIMIT, cwd=out)
         except subprocess.TimeoutExpired:
-            said, stuck = "", "50 saniyede bitmedi"
+            said, stuck = "", f"no answer in {LIMIT} s"
             break
         said = (ran.stdout + ran.stderr).decode("utf8", "replace")
         if "does not build" not in said:
@@ -96,8 +97,8 @@ def measure(out, name):
         elif re.search(r"^1 passed", said, flags=re.M):
             passed = left
         else:
-            stuck = "sonuç yok: " + said.strip()[-120:].replace("\n", " ")
-    write(f"{out}/olcum/{name}.log", "".join(dropped) + said)
+            stuck = "no result: " + said.strip()[-120:].replace("\n", " ")
+    write(f"{out}/olcum/{name}.log", "".join(dropped) + (f"TAKILDI: {stuck}\n" if stuck else "") + said)
     print(f"{name}: {total} test, {passed} geçti, {failed} kaldı" + (f", TAKILDI: {stuck}" if stuck else ""), flush=True)
     return total, passed, failed
 

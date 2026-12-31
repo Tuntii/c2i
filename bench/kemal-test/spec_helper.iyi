@@ -5,13 +5,14 @@ module spec_helper
 import std/http::{Response}
 import std/io::{Memory}
 import std/socket::{IyiSocket}
+import radix/result::{Result}
 import radix/tree::{Tree}
 import compat/crystal
 import compat/exceptions::{Exception}
 import compat/http::{HTTPContext, HTTPHandler, HTTPHeaders, HTTPRequest, HTTPServerResponse, link, wire}
 import kemal/base_log_handler::{BaseLogHandler}
 import kemal_and_others
-import kemal_and_others::{FilterHandler, Handler, Route, RouteHandler, WebSocket, WebSocketHandler}
+import kemal_and_others::{FilterHandler, Handler, LRUCache, Route, RouteHandler, WebSocket, WebSocketHandler}
 
 pub class CustomLogHandler < BaseLogHandler
   def call(context : HTTPContext) : Nil
@@ -70,6 +71,10 @@ pub def before_each : Nil
   KemalAndOthers.config.clear
   FilterHandler::INSTANCE.tree = Tree(Array(FilterHandler::FilterBlock)).new
   RouteHandler::INSTANCE.routes = Tree(Route).new
+  # Kemal 1.15.0'ınki; sonraki sürümde bu önbellek yok.
+  {% if RouteHandler.has_method?("cached_routes=") %}
+    RouteHandler::INSTANCE.cached_routes = LRUCache(String, Result(Route)).new(KemalAndOthers.config.max_route_cache_size)
+  {% end %}
   WebSocketHandler::INSTANCE.routes = Tree(WebSocket).new
   config = KemalAndOthers.config
   config.env = "development"
