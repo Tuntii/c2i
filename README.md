@@ -76,8 +76,8 @@ reads. On Linux and macOS:
 ```sh
 curl -fsSL https://raw.githubusercontent.com/iyilang/iyi/v0.22.0/install.sh | IYI_VERSION=0.22.0 sh
 export PATH="$HOME/.local/bin:$PATH"
-git clone https://github.com/Tuntii/crystaltoiyi
-cd crystaltoiyi
+git clone https://github.com/Tuntii/c2i
+cd c2i
 iyi build -o crystaltoiyi main.iyi
 ```
 
@@ -87,8 +87,8 @@ On Windows, in PowerShell:
 $env:IYI_VERSION = "0.22.0"
 irm https://raw.githubusercontent.com/iyilang/iyi/v0.22.0/install.ps1 | iex
 $env:PATH = "$env:LOCALAPPDATA\Programs\iyi\bin;$env:PATH"
-git clone https://github.com/Tuntii/crystaltoiyi
-cd crystaltoiyi
+git clone https://github.com/Tuntii/c2i
+cd c2i
 iyi build -o crystaltoiyi main.iyi
 ```
 

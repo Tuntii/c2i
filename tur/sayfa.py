@@ -2,7 +2,7 @@
 Sonuçtaki yazılar yabancı koddan gelir: her değer `e` ya da `n`den geçer."""
 import glob, html, json, os, shutil, sys
 
-REPO = "https://github.com/Tuntii/crystaltoiyi"
+REPO = "https://github.com/Tuntii/c2i"
 
 
 def e(value):
