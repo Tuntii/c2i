@@ -1,0 +1,73 @@
+# Follows the README's install and its three commands, then runs every test.
+# Keep the commands here and in README.md the same.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  IYI_VERSION: 0.22.0
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1
+        with:
+          crystal: 1.21.0
+
+      - name: Install iyi (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/iyilang/iyi/v$IYI_VERSION/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install iyi (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          irm -MaximumRetryCount 5 -RetryIntervalSec 5 "https://raw.githubusercontent.com/iyilang/iyi/v$env:IYI_VERSION/install.ps1" | iex
+          "$env:LOCALAPPDATA\Programs\iyi\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Build
+        run: iyi build -o crystaltoiyi main.iyi
+
+      - name: Convert ornek/greeter (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: |
+          ./crystaltoiyi check ornek/greeter
+          CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)" ./crystaltoiyi convert ornek/greeter --out ../greeter-iyi
+          ./crystaltoiyi spec ornek/greeter/spec --out ../greeter-iyi --in ../greeter-iyi
+      - name: Convert ornek/greeter (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./crystaltoiyi check ornek/greeter
+          $env:CRYSTAL_PATH = crystal env CRYSTAL_PATH
+          ./crystaltoiyi convert ornek/greeter --out ../greeter-iyi
+          Remove-Item Env:CRYSTAL_PATH
+          ./crystaltoiyi spec ornek/greeter/spec --out ../greeter-iyi --in ../greeter-iyi
+      # `convert` exits 0 with modules left to finish, so the compiler has the last word.
+      - name: Compile the converted module
+        working-directory: ../greeter-iyi
+        run: iyi check greeter.iyi
+      - name: Run the converted specs
+        working-directory: ../greeter-iyi
+        run: iyi test
+
+      - name: Test the tool
+        run: iyi test
+      - name: Test ornek/kemal-iyi
+        working-directory: ornek/kemal-iyi
+        run: iyi test
