@@ -20,6 +20,7 @@ GUESSES = {
   Regex.new("([(\\s][a-z_][a-z0-9_]*) = (\"[^\"]*\")")               => "\\1 : String = \\2",
 }
 SETTER  = Regex.new("^(\\s*)setter\\s+([a-z_][a-z0-9_]*)\\s*:\\s*(.+?)\\s*$")
+SURE    = Regex.new("^(\\s*)(private )?(getter|property)!\\s+@?([a-z_][a-z0-9_]*)(?:\\s*:\\s*(.+?))?\\s*$")
 HASHED  = Regex.new("^(\\s*)def_hash\\s+(.+?)\\s*$")
 HANDED  = Regex.new("^(\\s*)(private )?delegate\\s+(.+?),\\s*to:\\s*(.+?)\\s*$")
 EQUAL   = Regex.new("^(\\s*)def_equals_and_hash\\s+(.+?)\\s*$")
@@ -89,6 +90,17 @@ pub def shapes(text : String, version : String) : String
       same = fields.map { |field| "#{field} == other.#{field}" }.join(" && ")
       body << "#{pad}def ==(other : self) : Bool" << "#{pad}  #{same}" << "#{pad}end" << ""
       body << "#{pad}def hash : Int32" << "#{pad}  {#{fields.join(", ")}}.hash" << "#{pad}end"
+      next
+    end
+    if (sure = SURE.match(code)) && !open.empty?
+      # `getter! x : T?`: `x` nil ise durur, `x?` nil verir.
+      pad, hidden, name = sure[1], sure[2]? || "", sure[4]
+      given = sure[5]?
+      type = given ? given.sub(" | Nil", "").chomp("?") : nil
+      body << "#{pad}@#{name} : #{type}?" << "" if type
+      body << "#{pad}#{hidden}def #{name}?#{type ? " : #{type}?" : ""}" << "#{pad}  @#{name}" << "#{pad}end" << ""
+      body << "#{pad}#{hidden}def #{name}#{type ? " : #{type}" : ""}" << "#{pad}  @#{name}.not_nil" << "#{pad}end"
+      body << "" << "#{pad}#{hidden}def #{name}=(value#{type ? " : #{type}?" : ""})" << "#{pad}  @#{name} = value" << "#{pad}end" if sure[3] == "property"
       next
     end
     if (hashed = HASHED.match(code)) && !open.empty?

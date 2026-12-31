@@ -213,8 +213,11 @@ def programs(rounds=11):
                     ends, over = time.time() + 60, 0
                     while not over:
                         # `exec`ten önce okunan bellek Python'undur.
-                        if os.readlink(f"/proc/{p.pid}/exe") == f"/w/{name}-{kind}":
-                            peak[kind] = max(peak[kind], high_water(p.pid))
+                        try:
+                            if os.readlink(f"/proc/{p.pid}/exe") == f"/w/{name}-{kind}":
+                                peak[kind] = max(peak[kind], high_water(p.pid))
+                        except OSError:
+                            pass  # program bitti
                         if time.time() > ends:
                             p.kill()
                         time.sleep(0.005)

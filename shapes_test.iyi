@@ -29,6 +29,11 @@ test "delegate and def_hash are written out" do
   assert_eq("class A\n  def hash : Int32\n    {raw}.hash\n  end\nend", shapes("class A\n  def_hash raw\nend", "1"))
 end
 
+test "getter! and property! are written out" do
+  assert_eq("class A\n  private def b?\n    @b\n  end\n\n  private def b\n    @b.not_nil\n  end\nend", shapes("class A\n  private getter! b\nend", "1"))
+  assert_eq("class A\n  @b : C?\n\n  def b? : C?\n    @b\n  end\n\n  def b : C\n    @b.not_nil\n  end\n\n  def b=(value : C?)\n    @b = value\n  end\nend", shapes("class A\n  property! b : C | Nil\nend", "1"))
+end
+
 test "a setter's field is declared" do
   assert_eq("class A\n  @b : Int32? = 1\n\n  def b=(value : Int32?) : Int32?\n    @b = value\n  end\nend", shapes("class A\n  setter b : Int32? = 1\nend", "1"))
 end

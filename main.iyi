@@ -101,13 +101,16 @@ def show(report : Report, all : Bool) : Nil
   end
 end
 
-def remaining(done : Converted, refused : Array(Refusal), left : Array(String)) : String
+def remaining(done : Converted, refused : Array(Refusal), left : Array(String), mended : Array(String)) : String
   text = "# Kalan iş\n\n"
   text += "#{done.modules.size} modül yazıldı, #{done.modules.size - refused.size} tanesi derleniyor.\n"
   unless done.sidecars.empty?
     text += "\n## iyi olmayan dosyalar\n\nBaşkasının türünü yeniden açıyorlar, elle taşınmalı.\n\n"
     done.sidecars.each { |name| text += "- `#{name}`\n" }
   end
+  tried = mended.select { |line| line.starts_with?("`") }
+  text += "\n## Denenip tutan düzeltmeler\n\nDerleyicinin hatasına göre denendi, hatayı giderdiği için kaldı. Göz at.\n\n" unless tried.empty?
+  tried.each { |line| text += "- #{line}\n" }
   text += "\n## Çevrilmeyen parçalar\n\n" unless left.empty?
   left.each { |line| text += "- #{line}\n" }
   text += "\n## Derleyicinin ilk hatası\n\n" unless refused.empty?
@@ -243,7 +246,7 @@ def carry(project : String, into : String, iyi22 : String, iyi : String, annotat
   save File.join(into, "compat/form.iyi"), FORM if rules.throws?
   mended = [] of String
   refused = ask(iyi, into, done.modules, mended)
-  save File.join(into, "KALAN.md"), remaining(done, refused, left)
+  save File.join(into, "KALAN.md"), remaining(done, refused, left, mended)
   save File.join(into, "kalan.json"), as_json(done.report)
   save File.join(into, "AJAN.md"), AGENT
   puts "#{done.modules.size} modül, #{done.edits + mended.size} yer kendiliğinden değişti"
