@@ -160,6 +160,8 @@ No difference on `/`; `/users/7` is 11% slower and `/json` 7%. The rest of the g
 own HTTP server allocates 74-101 times per request, Kemal 23-31 times. This measures the hand-finished
 kemal-iyi, in the version just before SSE and WebSocket support went into its HTTP package.
 
+Ten more projects are converted and tested every four hours: [iyi.tuntii.com](https://iyi.tuntii.com).
+
 ## Limits
 
 - Kemal and its shards are the only real project it has been tried on. Expect gaps in the rules on yours.

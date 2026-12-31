@@ -79,6 +79,8 @@ Hash'i eşit saymaz.
 | backtracer | 4 | 4 | 28'in 20'si, `$~` satırları elle yazılınca; kalan 8 `caller` istiyor |
 | exception_page | 2 | 2 | testleri tarayıcı ister, koşulmadı; sayfa üretildi ve kaçışı denetlendi |
 
+On proje daha dört saatte bir çevrilip sınanıyor: [iyi.tuntii.com](https://iyi.tuntii.com).
+
 ## Ayar
 
 Kurallar [rules/default.toml](rules/default.toml) içinde. Projenin kökündeki
