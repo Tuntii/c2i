@@ -5,6 +5,7 @@ import std/regex::{Regex}
 import std/file_utils::{FileUtils}
 import std/dir::{Dir}
 import std/json::{JSON}
+import mask::{source?}
 import rules::{Rules, DEFAULT}
 import check::{scan, Report, Finding}
 import spec::{spec}
@@ -131,18 +132,18 @@ def mutate(project : String, into : String) : Nil
   sources = {} of String => String
   root = "#{project.gsub("\\", "/")}/src/"
   Dir.glob("#{root}**/*.cr").sorted.each do |path|
-    text = File.read?(path)
+    text = source?(path)
     sources[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
   end
   found = bangs(sources.values)
   templates = {} of String => String
   Dir.glob("#{root}**/*.ecr").each do |path|
-    text = File.read?(path)
+    text = source?(path)
     templates[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
   end
   named = exports(into)
   iyi_files(into).each do |path|
-    text = File.read?(path)
+    text = source?(path)
     next unless text.is_a?(String)
     apart = parted(text, sources)
     apart.renamed.each { |line| puts "aynı ada inen işlev ayrıldı: #{line}" }
@@ -167,7 +168,7 @@ def bring(project : String, name : String, into : String, iyi22 : String) : Name
   moving.each do |path|
     target = File.join(into, path.gsub("\\", "/")[root.size + 1..-1])
     fail "#{name}: #{target} projede de var" if File.exists?(target)
-    text = File.read?(path)
+    text = source?(path)
     fail "#{path} okunamadı" unless text.is_a?(String)
     Dir.mkdir_p(File.dirname(target))
     save target, shapes(text, version)
@@ -183,7 +184,7 @@ def reopen(into : String, rules : Rules) : Array(String)
   root = "#{into.gsub("\\", "/")}/"
   texts = {} of String => String
   iyi_files(into).each do |path|
-    text = File.read?(path)
+    text = source?(path)
     next unless text.is_a?(String)
     held = without(text, rules.missing)
     held.names.each { |one| left << "`#{one}`: üst sınıfın karşılığı yok, kurulduğu an durur" }
@@ -192,7 +193,7 @@ def reopen(into : String, rules : Rules) : Array(String)
   roots = texts.keys.map { |name| qualified(name.partition("/")[0]) }.uniq
   texts.keys.each { |name| texts[name] = unwrapped(texts[name], roots, qualified(name)) }
   Dir.glob("#{root}*_crystal.cr").sorted.each do |path|
-    source = File.read?(path)
+    source = source?(path)
     next unless source.is_a?(String)
     line = "require \"./#{File.basename(path)}\""
     owner = texts.keys.find { |name| (texts[name]? || "").includes?(line) }
@@ -257,7 +258,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
   folder = File.directory?(from)
   paths = folder ? Dir.glob("#{from.gsub("\\", "/")}/**/*_spec.cr").sorted : [from]
   fail "#{from} altında *_spec.cr yok" if paths.empty?
-  helper = File.read?(File.join(folder ? from : File.dirname(from), "spec_helper.cr"))
+  helper = source?(File.join(folder ? from : File.dirname(from), "spec_helper.cr"))
   reset = helper.is_a?(String) && helper.includes?("Spec.before_each")
   project = File.dirname(folder ? from.chomp("/") : File.dirname(from))
   known = [] of Names
@@ -270,7 +271,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
   # Ad çakışırsa klasörü öne yazılır: `middleware/filters_spec.cr`.
   root = folder ? from : File.dirname(from)
   paths.each do |path|
-    source = File.read?(path)
+    source = source?(path)
     fail "#{path} okunamadı" unless source.is_a?(String)
     name = path.gsub("\\", "/")[root.size..-1].lchop('/').gsub("/", "_").chomp("_spec.cr") + "_test"
     target = File.join(into, "#{name}.iyi")

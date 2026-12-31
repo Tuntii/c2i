@@ -122,4 +122,5 @@ def main():
     print(f"TOPLAM {total} test: {passed} geçti, {failed} kaldı, {total - passed - failed} derlenmedi ya da ölçülemedi")
 
 
-main()
+if __name__ == "__main__":
+    main()
