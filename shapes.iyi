@@ -24,6 +24,9 @@ SURE    = Regex.new("^(\\s*)(private )?(getter|property)!\\s+@?([a-z_][a-z0-9_]*
 HASHED  = Regex.new("^(\\s*)def_hash\\s+(.+?)\\s*$")
 HANDED  = Regex.new("^(\\s*)(private )?delegate\\s+(.+?),\\s*to:\\s*(.+?)\\s*$")
 EQUAL   = Regex.new("^(\\s*)def_equals_and_hash\\s+(.+?)\\s*$")
+# `migrate --annotate` parametreye testte gördüğü tek tipi yazar; kaynak her `IO`yu alıyordu.
+SEEN    = Regex.new("([(,]\\s*[a-z_][A-Za-z0-9_]* : )::(?:String::Builder|IO::Memory)([,)])")
+SUNK    = Regex.new("(\\)) : \\(?(?:::[A-Za-z:]+ \\| )*::(?:String::Builder|IO::Memory)(?: \\| ::Nil)?\\)?$")
 WRITES  = Regex.new("^(\\s*)def\\s+(to_s|inspect)\\(([a-z_]+)\\s*:\\s*IO\\).*$")
 SHARED  = Regex.new("^class_getter[ (]([a-z_][a-z0-9_]*)\\)?\\s*(?::\\s*[^{]+)?\\{\\s*(([A-Z][A-Za-z0-9_:]*)\\.new.*?)\\s*\\}\\s*$")
 VERSION = Regex.new("\\{\\{\\s*`shards version[^`]*`[^}]*\\}\\}")
@@ -40,8 +43,13 @@ end
 
 pub def shapes(text : String, version : String) : String
   text = text.gsub(VERSION, version.inspect) if VERSION === text
-  lines = text.split("\n")
-  codes = mask(text).split("\n")
+  lines = text.split("\n").map do |line|
+    next line unless line.lstrip.starts_with?("def ") || line.lstrip.starts_with?("pub def ") || line.lstrip.starts_with?("private def ")
+    wide = line.gsub(SEEN, "\\1IO\\2")
+    # Yazdığı `IO`yu döndürüyorsa dönen değer artık o tek tip değildir; `to_s(io)`nunki kullanılmaz.
+    wide != line && (wide.includes?("def to_s(") || wide.includes?("def inspect(")) ? wide.sub(SUNK, "\\1 : Nil") : wide
+  end
+  codes = mask(lines.join("\n")).split("\n")
   body = [] of String
   open = [] of Type
   impls = [] of String
