@@ -277,7 +277,7 @@ def replaced(lines : Array(String), missing : Hash(String, String), names : Arra
     index += 1
     found = DERIVED.match(line)
     unless found && missing.has_key?(found[4])
-      made << line
+      made << stopped(line, missing, names)
       next
     end
     pad = found[1]
@@ -291,6 +291,19 @@ def replaced(lines : Array(String), missing : Hash(String, String), names : Arra
     made << "#{pad}  def call(context : HTTP::Server::Context)" << "#{pad}    call_next(context)" << "#{pad}  end" << "#{pad}end"
   end
   made
+end
+
+# `use HTTP::CompressHandler.new`: doğrudan kurulan da aynı yerde, nedeniyle durur.
+def stopped(line : String, missing : Hash(String, String), names : Array(String)) : String
+  missing.each do |type, why|
+    next unless line.includes?("#{type}.new")
+    found = Regex.new("(^|[^A-Za-z0-9_:])#{Regex.escape(type)}\\.new\\b(\\([^()]*\\))?").match(mask(line))
+    next unless found
+    names << "#{type}.new"
+    from = found.begin + found[1].size
+    line = "#{line[0...from]}(raise \"#{type} iyi'ye çevrilmedi: #{why}\")#{line[found.end..-1]}"
+  end
+  line
 end
 
 # `migrate`in açmadan bıraktığı `module Kemal ... end`: iyi'de iç modül olur ve kökü

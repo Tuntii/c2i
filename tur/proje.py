@@ -212,7 +212,9 @@ def programs(rounds=11):
                     p = subprocess.Popen([f"/w/{name}-{kind}"], stdout=out, stderr=subprocess.STDOUT)
                     ends, over = time.time() + 60, 0
                     while not over:
-                        peak[kind] = max(peak[kind], high_water(p.pid))
+                        # `exec`ten önce okunan bellek Python'undur.
+                        if os.readlink(f"/proc/{p.pid}/exe") == f"/w/{name}-{kind}":
+                            peak[kind] = max(peak[kind], high_water(p.pid))
                         if time.time() > ends:
                             p.kill()
                         time.sleep(0.005)

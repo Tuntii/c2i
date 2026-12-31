@@ -35,6 +35,12 @@ test "a class on a base iyi lacks says so when it is made" do
   assert_includes(made.text, "raise \"F iyi'ye çevrilmedi: neden\"")
 end
 
+test "a missing type made in place stops there too" do
+  made = without("def gzip(on)\n  use HTTP::F.new(1) if on # HTTP::F.new\nend\nMy::HTTP::F.new", {"HTTP::F" => "neden"})
+  assert_eq("def gzip(on)\n  use (raise \"HTTP::F iyi'ye çevrilmedi: neden\") if on # HTTP::F.new\nend\nMy::HTTP::F.new", made.text)
+  assert_eq(["HTTP::F.new"], made.names)
+end
+
 test "a root module left inside does not hide the root" do
   given = "module k/a\nx = K::A.new\ny = K.go + K.away\nmodule Mine\n  z\nend\nmodule K\n  class A\n  end\nend\ndef go\nend"
   assert_eq("module k/a\nx = A.new\ny = K::A.go + K.away\nmodule Mine\n  z\nend\npub class A\nend\ndef go\nend", unwrapped(given, ["K"], "K::A"))

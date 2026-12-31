@@ -130,7 +130,8 @@ translate stays as it was, and the line is reported.
 
 ## Results on Kemal
 
-[Kemal](https://github.com/kemalcr/kemal) 1.15 and its three shards, straight from `convert`:
+[Kemal](https://github.com/kemalcr/kemal/tree/4e93873) at `4e93873`, nine commits past 1.15.0, and its three shards,
+straight from `convert`:
 
 - All 19 modules compile. 24 places are left for a person.
 - The converted Kemal answers real requests with its default settings. It serves static files, streams
