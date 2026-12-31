@@ -12,6 +12,7 @@ CLOSER  = Regex.new("^(?:end\\b|\\{%\\s*end\\s*%\\})")
 MIDDLE  = Regex.new("^(?:rescue|ensure|else|elsif|\\)|\\{%\\s*(?:else|elsif))")
 FIELD   = Regex.new("^@([a-z_][a-z0-9_]*)\\s*:\\s*([^=]+?)\\s*(?:=\\s*(.+))?$")
 LOOSE   = Regex.new("^@([a-z_][a-z0-9_]*)\\s*=\\s*(true|false|-?[0-9]+|\"[^\"]*\")$")
+EMPTY   = Regex.new("^@([a-z_][a-z0-9_]*)\\s*=\\s*((?:\\{\\} of (.+?) => (.+))|(?:\\[\\] of (.+)))$")
 READER  = Regex.new("^(property|getter)\\s+([a-z_][a-z0-9_]*)\\s*:\\s*([^={]+?)\\s*(?:=\\s*(.+))?$")
 CONST   = Regex.new("^([A-Z][A-Z0-9_]*)\\s*=\\s*\\[(.*)\\]$")
 SPLAT   = Regex.new("Union\\(\\{\\{\\s*([A-Z][A-Z0-9_]*)\\.splat\\s*\\}\\}\\)")
@@ -134,6 +135,9 @@ def one(path : String, lines : Array(String), types : Array(String), names : Arr
       value = found[2]
       type = value == "true" || value == "false" ? "Bool" : value.starts_with?("\"") ? "String" : "Int32"
       fields << Field.new(found[1], type, value)
+    elsif found = EMPTY.match(head)
+      type = (key = found[3]?) ? "Hash(#{key}, #{found[4]})" : "Array(#{found[5]})"
+      fields << Field.new(found[1], type, found[2])
     elsif found = READER.match(head)
       fields << Field.new(found[2], found[3], found[4]? || "nil")
       defs << "def #{found[2]} : #{found[3]}\n  @#{found[2]}\nend"
@@ -336,6 +340,29 @@ end
 
 OUTER = Regex.new("^(?:abstract\\s+)?(?:class|struct|enum)\\s")
 INNER = Regex.new("^(?:abstract\\s+)?(?:class|struct|module|enum)\\s+([A-Z][A-Za-z0-9_]*)")
+
+MACRO  = Regex.new("^( *)(?:pub |private )?macro [a-z_]")
+MODULE = Regex.new("^module ([A-Z][A-Za-z0-9_]*)$")
+
+# Makro çağıranın modülünde açılır, orada iç modülün kısa adı bilinmez; `module` satırı
+# `pub` da almaz. Makro gövdesinde ad, *own*'dan başlayarak yazılır.
+pub def reachable(text : String, own : String) : String
+  names = text.split("\n").compact_map { |line| (found = MODULE.match(line)) ? found[1] : nil }
+  return text if names.empty?
+  named = Regex.new("(^|[^A-Za-z0-9_:])(#{names.join("|")})(\\.|::)")
+  pad = nil.as(String?)
+  text.split("\n").map do |line|
+    if closing = pad
+      pad = nil if line.rstrip == "#{closing}end"
+      next line if line.lstrip.starts_with?("#")
+      line.gsub(named, "\\1#{own}::\\2\\3")
+    else
+      found = MACRO.match(line)
+      pad = found[1] if found
+      line
+    end
+  end.join("\n")
+end
 
 # Kodda, yorum ve düz metin dışında, desenin ikinci grubunu bloğun verdiğiyle değiştirir.
 def in_code(text : String, pattern : Regex, & : String -> String?) : String
