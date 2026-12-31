@@ -5,7 +5,7 @@ bad = "<script>x</script>"
 ran = {"median": 2.0, "min": 1.0, "max": 3, "all": [1.0, bad, 3]}
 tour = {"at": "2026-12-31T20:00Z", "file": "a.json", "tool": "a" * 40, "public": True, "iyi": "0.22.0", "crystal": "1.21.0", "seconds": 90, "machine": bad,
         "speed": {"programs": [{"name": bad, "said": bad, "crystal_source": bad}, bad,
-                               {"name": "calls", "output": bad, "iyi_source": bad, "crystal": {"cpu_s": ran, "peak_kb": 2048, "bytes": 5}, "iyi": {"cpu_s": {**ran, "median": 3.0}, "peak_kb": bad}}]},
+                               {"name": "calls", "output": bad, "iyi_source": bad, "crystal": {"cpu_s": ran, "peak_kb": 2048, "bytes": 5}, "iyi": {"cpu_s": {**ran, "min": 1.5}, "peak_kb": bad}}]},
         "projects": [
     {"name": "a", "repo": "b/a", "tag": "v1", "sha": "c" * 40, "status": "measured", "compiled": 1, "modules": 2, "tests": bad, "passed": -4, "smoke": bad, "smoke_said": bad,
      "errors": [["m.iyi", bad], bad], "listed": [{"name": bad, "error": bad}, bad], "files": [{"name": bad, "tests": 3, "passed": 1, "failed": 1, "dropped": [[bad, bad], bad], "said": bad}, 5],

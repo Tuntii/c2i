@@ -119,7 +119,7 @@ def program_table(tour):
     rows = []
     for r in dicts(dig(tour, "speed", "programs")):
         name = str(r.get("name"))
-        a, b = dig(r, "crystal", "cpu_s", "median"), dig(r, "iyi", "cpu_s", "median")
+        a, b = dig(r, "crystal", "cpu_s", "min"), dig(r, "iyi", "cpu_s", "min")
         ma, mb = dig(r, "crystal", "peak_kb"), dig(r, "iyi", "peak_kb")
         label = f'{e(name)} <span class="soft">{e(PROGRAM.get(name, ""))}</span>'
         if b is None:
@@ -159,9 +159,10 @@ def index(tours):
 {table("Projects", ["Project", "Modules that compile", "", "Smoke test", "Original tests that pass", ""], [project(p) for p in last["projects"]])}
 <p class="soft">The smoke test links every module that compiles into one program and starts it. For Kemal it also sends real requests: routes, static files, server-sent events and WebSocket. Tests that do not compile count as not passing. Project versions are pinned, so a number changes only when the tool does.</p>
 <h2>Crystal and iyi, side by side</h2>
-<p>The same program, written in Crystal and converted by the tool. Processor time, lower is better.</p>
+<p>The same program, written in Crystal and converted by the tool. Processor time of the best of 11 rounds, lower is better.</p>
 {program_table(last)}
 <h3>Kemal and converted Kemal</h3>
+<p>Processor time the server spends on one request, median of 5 rounds.</p>
 {kemal_table(last)}
 <p><a href="speed/">Every round, build times, sizes and both sources</a></p>
 <h2>Earlier runs</h2>
@@ -237,7 +238,7 @@ def speed(tours):
     last = tours[-1]
     body = [f"""<p><a href="../">All projects</a></p><h1>Crystal and iyi, side by side</h1>
 <p class="soft">Run {when(last)}, tool {tool_link(last)}, iyi {e(last["iyi"])}, Crystal {e(last["crystal"])}, {e(last.get("machine") or "")}, at most 4 cores.</p>
-<p>Both sides are built with <code>--release</code> and take turns, five rounds each. The number to compare is processor time, counted by the kernel. This server does other work too, so differences of a few percent mean nothing, and requests per second move with its load.</p>
+<p>Both sides are built with <code>--release</code> and take turns. The number to compare is processor time, counted by the kernel, start-up included. This server does other work too, and that can only add time: the programs are compared by their lowest round of 11, Kemal by the median of 5. Differences of a few percent mean nothing, and requests per second move with the load.</p>
 <h2>Programs</h2>{program_table(last)}"""]
     for r in dicts(dig(last, "speed", "programs")):
         name = str(r.get("name"))
@@ -262,7 +263,7 @@ def speed(tours):
             body.append(rounds(unit, unit, {x: dig(r, x, key) for x in ("crystal", "iyi")}, digits))
     past = []
     for t in reversed(tours):
-        cells = {str(r.get("name")): ratio(dig(r, "crystal", "cpu_s", "median"), dig(r, "iyi", "cpu_s", "median")) for r in dicts(dig(t, "speed", "programs"))}
+        cells = {str(r.get("name")): ratio(dig(r, "crystal", "cpu_s", "min"), dig(r, "iyi", "cpu_s", "min")) for r in dicts(dig(t, "speed", "programs"))}
         first = next(iter(dicts(dig(kemal(t), "bench", "routes"))), {})
         past.append([when(t), *(cells.get(x, "–") for x in PROGRAM), ratio(dig(first, "crystal", "us", "median"), dig(first, "iyi", "us", "median"))])
     body.append("<h2>Earlier runs</h2><p>iyi / Crystal: above 1× iyi spends more, below 1× it spends less.</p>" + table("Earlier runs", ["Started", *PROGRAM, "Kemal <code>/</code>"], past))

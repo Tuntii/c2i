@@ -183,7 +183,7 @@ def bench(seconds=2, rounds=5):
     tell(bench={"routes": routes, "apps": apps, "rounds": rounds, "seconds": seconds})
 
 
-def programs(rounds=5):
+def programs(rounds=11):
     """`tur/hiz`: Crystal'de yazılı küçük programlar, araçla çevrilmiş hâlleriyle dönüşümlü.
     Çıktısı farklı olanın süresi yazılmaz. Süre ve bellek çekirdeğin sayımıdır (`wait4`)."""
     made = []
