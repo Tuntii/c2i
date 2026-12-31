@@ -17,8 +17,9 @@ crystaltoiyi convert ../kemal --out ../kemal-iyi  # modülleri ve kalan işi yaz
 crystaltoiyi spec ../kemal/spec --out testler     # *_spec.cr -> *_test.iyi
 ```
 
-iyi 0.22 ve Crystal'in standart kütüphanesinin kaynağı gerekir: `export CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)"`.
-Küçük bir deneme: [ornek/greeter](ornek/greeter).
+iyi 0.22 ve Crystal gerekir; `convert` onun standart kütüphanesini okur: komutun başına
+`CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)"` yaz. `export` etme: `iyi` de onu okur ve kendi kütüphanesini bulamaz.
+Windows'ta kurulum İngilizce [README](README.md#install)'de. Küçük bir deneme: [ornek/greeter](ornek/greeter).
 
 `check` üç şeyi ayırır: aracın kendi yazacağı yer, elle bakılacak yer, önce
 tasarım isteyen engel. `--json` aynı listeyi ajanlar için verir.

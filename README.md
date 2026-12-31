@@ -70,25 +70,44 @@ puts next to your code. `sort!` became `sort_in_place`.
 
 ## Install
 
-You need iyi 0.22 ([install it](https://github.com/iyilang/iyi#install); `IYI_VERSION=0.22.0` pins the
-release) and the source of Crystal's standard library, which comes with Crystal.
+You need iyi 0.22 and [Crystal](https://crystal-lang.org/install/), whose standard library `convert`
+reads. On Linux and macOS:
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/iyilang/iyi/v0.22.0/install.sh | IYI_VERSION=0.22.0 sh
+export PATH="$HOME/.local/bin:$PATH"
 git clone https://github.com/Tuntii/crystaltoiyi
 cd crystaltoiyi
 iyi build -o crystaltoiyi main.iyi
-export CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)"
+```
+
+On Windows, in PowerShell:
+
+```powershell
+$env:IYI_VERSION = "0.22.0"
+irm https://raw.githubusercontent.com/iyilang/iyi/v0.22.0/install.ps1 | iex
+$env:PATH = "$env:LOCALAPPDATA\Programs\iyi\bin;$env:PATH"
+git clone https://github.com/Tuntii/crystaltoiyi
+cd crystaltoiyi
+iyi build -o crystaltoiyi main.iyi
 ```
 
 ## Three commands
 
 ```sh
-./crystaltoiyi check ../kemal                       # what will pass and what will not; writes nothing
-./crystaltoiyi convert ../kemal --out ../kemal-iyi  # writes the modules and the list of remaining work
-./crystaltoiyi spec ../kemal/spec --out ../kemal-iyi --in ../kemal-iyi  # *_spec.cr -> *_test.iyi
+# what will pass and what will not; writes nothing
+./crystaltoiyi check ornek/greeter
+# writes the modules and the list of remaining work
+CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)" ./crystaltoiyi convert ornek/greeter --out ../greeter-iyi
+# *_spec.cr -> *_test.iyi
+./crystaltoiyi spec ornek/greeter/spec --out ../greeter-iyi --in ../greeter-iyi
+
+cd ../greeter-iyi && iyi test
 ```
 
-For a first run, try them on [ornek/greeter](ornek/greeter).
+Only `convert` wants `CRYSTAL_PATH`. Do not export it: `iyi` reads it too, and would look for its own
+library in Crystal's. In PowerShell, set it with `$env:CRYSTAL_PATH = crystal env CRYSTAL_PATH` and take it
+away afterwards with `Remove-Item Env:CRYSTAL_PATH`.
 
 `check` sorts what it finds into three groups: places the tool will rewrite, places to look at by
 hand, and blockers that need a design decision first. `--json` prints the same list for scripts.
