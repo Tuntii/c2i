@@ -9,6 +9,8 @@ import mask::{mask}
 
 CLAUSE  = Regex.new("^\\s*(?:rescue|ensure)\\b")
 CAUGHT  = Regex.new("^\\s*rescue(?:\\s+([a-z_][A-Za-z0-9_]*))?(?:\\s*:)?\\s*([A-Z].*?)?\\s*$")
+ROOTED  = Regex.new("(^|[^A-Za-z0-9_.:@\"'])::raise\\b")
+OWN     = Regex.new("(^|\\n)\\s*(?:private )?def raise\\b")
 RAISE   = Regex.new("(^|[^A-Za-z0-9_.:@])raise(?:\\s|\\()")
 RAISED  = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise\\s+([A-Z@:]|[a-z_][A-Za-z0-9_]*(?:\\s+(?:if|unless)\\s|\\s*$))")
 TEXT    = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise(\\s+)\"")
@@ -75,8 +77,10 @@ pub def exceptions(text : String) : Rewritten
       body << line
     end
   end
+  # Kendi `raise`ini tanımlayan dosyada düz `raise` odur, dilinki `::raise`dir.
+  own = OWN === mask(text)
   body = body.map do |line|
-    changed = throws(line)
+    changed = throws(line, own)
     edits += 1 if changed != line
     changed
   end
@@ -88,8 +92,15 @@ def indent(line : String) : Int32
 end
 
 # `raise X.new`, `raise ex` ve `raise "metin"`. Bir değer bekleyen `raise`e dokunulmaz.
-def throws(line : String) : String
+def throws(line : String, own : Bool = false) : String
   code = mask(line)
+  if rooted = ROOTED.match(code)
+    at = rooted.begin + rooted[1].size
+    line = line[0...at] + line[at + 2..-1]
+    code = mask(line)
+  elsif own
+    return line
+  end
   if found = RAISED.match(code)
     at = found.begin + found[1].size
     return line[0...at] + "throw" + line[at + 5..-1]

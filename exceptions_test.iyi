@@ -12,6 +12,11 @@ test "raise throws, a value does not change" do
   assert_eq("# raise A\nputs \"raise A\"", made("# raise A\nputs \"raise A\""))
 end
 
+test "a file's own raise stays, the language's is ::raise" do
+  assert_eq("def raise(m)\n  throw A.new(m)\nend\nraise \"x\"", made("def raise(m)\n  ::raise A.new(m)\nend\nraise \"x\""))
+  assert_eq("throw ::A::B.new(1)", made("::raise ::A::B.new(1)"))
+end
+
 test "a def's rescue and ensure" do
   assert_eq(<<-NEW, made(<<-OLD))
     def a(x)

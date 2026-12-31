@@ -1,0 +1,15 @@
+# `bench/kemal-cr/app.cr`in aynısı, çevrilmiş Kemal ile. `convert` çıktısının içinde derlenir.
+module tur_app
+
+import kemal_and_others
+import compat/http::{json_text}
+
+KemalAndOthers.logging(false)
+KemalAndOthers.get("/") { |env| "Merhaba" }
+KemalAndOthers.get("/users/:id") { |env| "user #{env.params.url["id"]}" }
+KemalAndOthers.get("/json") do |env|
+  env.response.content_type = "application/json"
+  json_text({name: "iyi", ok: true, sayi: 42})
+end
+KemalAndOthers.config.env = "production"
+KemalAndOthers.run(4002, [] of String)

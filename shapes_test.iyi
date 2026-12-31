@@ -24,6 +24,21 @@ test "equality by fields" do
     shapes("class A\n  def_equals_and_hash @a, @b\nend", "1"))
 end
 
+test "delegate and def_hash are written out" do
+  assert_eq("class A\n  private def b(*args, **named)\n    @x.b(*args, **named)\n  end\n\n  private def c?(*args, **named)\n    @x.c?(*args, **named)\n  end\nend", shapes("class A\n  private delegate b, :c?, to: @x\nend", "1"))
+  assert_eq("class A\n  def hash : Int32\n    {raw}.hash\n  end\nend", shapes("class A\n  def_hash raw\nend", "1"))
+end
+
+test "a type seen in the tests widens back to IO" do
+  assert_eq("class A\n  def go(a : Int32, io : IO) : Int32\n  end\n  x = b(io : ::IO::Memory)\nend", shapes("class A\n  def go(a : Int32, io : ::IO::Memory) : Int32\n  end\n  x = b(io : ::IO::Memory)\nend", "1"))
+  assert_includes(shapes("class A\n  def to_s(io : ::String::Builder) : (::String::Builder | ::Nil)\n  end\nend", "1"), "  def to_s(io : IO) : Nil\n")
+end
+
+test "getter! and property! are written out" do
+  assert_eq("class A\n  private def b?\n    @b\n  end\n\n  private def b\n    @b.not_nil\n  end\nend", shapes("class A\n  private getter! b\nend", "1"))
+  assert_eq("class A\n  @b : C?\n\n  def b? : C?\n    @b\n  end\n\n  def b : C\n    @b.not_nil\n  end\n\n  def b=(value : C?)\n    @b = value\n  end\nend", shapes("class A\n  property! b : C | Nil\nend", "1"))
+end
+
 test "a setter's field is declared" do
   assert_eq("class A\n  @b : Int32? = 1\n\n  def b=(value : Int32?) : Int32?\n    @b = value\n  end\nend", shapes("class A\n  setter b : Int32? = 1\nend", "1"))
 end

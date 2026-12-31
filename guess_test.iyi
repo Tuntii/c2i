@@ -1,0 +1,50 @@
+module guess_test
+
+import guess::{guesses}
+
+FILES = {
+  "term/colors" => "module term/colors\n\npub class Color\nend\ndef go(a)\nend\nprivate def shy\nend",
+  "app"         => "module app\n\nimport term/colors::{Color, Colors}\nx = a.to_f64 / b\ny = Term::Colors::Color.new\ndef each(&)\nend",
+}
+
+def first(name : String, message : String, line : Int32, column : Int32 = 1) : String
+  found = guesses(FILES, name, message, line, column)
+  found.empty? ? "yok" : "#{found[0].path}: #{found[0].text.split("\n").reject { |one| FILES[found[0].path].split("\n").includes?(one) }.join("|")}"
+end
+
+test "a def another module needs is opened, a private one is not" do
+  assert_eq("term/colors: pub def go(a : String)", first("app", "Term::Colors does not export 'go'. Only what", 4))
+  assert_eq("yok", first("app", "Term::Colors does not export 'shy'. Only what", 4))
+end
+
+test "an import of a name that is not there goes" do
+  assert_eq("app: import term/colors::{Color}", first("app", "Term::Colors has no `Colors`: nothing by that name is declared in `term/colors`, `pub` or not.", 3))
+end
+
+test "an override takes the return type it must have" do
+  assert_eq("app: def each(&) : Nil", first("app", "this method overrides A#each(& : (Elem -> Nil)) which has an explicit return type of Nil.\nPlease", 6, 5))
+end
+
+test "an integer next to a float is widened" do
+  assert_eq("app: x = a.to_f64 / b.to_f64", first("app", "expected argument #1 to 'Float64#/' to be Float64, not UInt64", 4, 16))
+end
+
+test "an included module is written into the class" do
+  files = {
+    "db/shut" => "module db/shut\n\nimport std/text\n\npub macro included\n  @shut = false\nend\npub def shut? : NoReturn # c2i\n  @shut\nend\nabstract def go",
+    "db/link" => "module db/link\n\nclass Link\n  include Shut\n  def go\n  end\nend",
+    "k"       => "module k\nmodule Tints\n  RED = 1\nend",
+  }
+  assert_eq("module db/link\n\nimport std/text\n\nclass Link\n  @shut = false\n  def shut?\n    @shut\n  end\n  def go\n  end\nend", guesses(files, "db/link", "undefined constant Shut", 4, 11)[0].text)
+  files["db/link"] = "module db/link\nclass Link\n  include K::Tints\nend"
+  assert_eq("module db/link\nclass Link\n  RED = 1\nend", guesses(files, "db/link", "undefined constant K::Tints", 3, 11)[0].text)
+end
+
+test "a module calls its own def by its bare name" do
+  assert_eq("app: y = go(1)", guesses({"app" => "y = App.go(1)"}, "app", "App does not export 'go', and a qualified name reaches only what a module exports, from inside it too: write `go` here", 1, 9).map { |one| "#{one.path}: #{one.text}" }[0])
+end
+
+test "a constant one module declares is imported, an unknown one is not" do
+  assert_eq("app: y = Color.new", first("app", "undefined constant Term::Colors::Color", 5, 5))
+  assert_eq("yok", first("app", "undefined constant Nowhere", 5, 5))
+end

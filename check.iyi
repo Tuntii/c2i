@@ -6,7 +6,7 @@ import std/regex::{Regex}
 import std/file::{File}
 import std/dir::{Dir}
 import std/yaml::{YAML}
-import mask::{mask}
+import mask::{mask, source?}
 import rules::{Rules, Rule}
 
 pub struct Finding
@@ -59,7 +59,7 @@ pub def scan(root : String, rules : Rules) : Report
   shards(root, rules, report)
   source = File.directory?(File.join(root, "src")) ? File.join(root, "src") : root
   Dir.glob("#{source.gsub("\\", "/")}/**/*.cr").sorted.each do |path|
-    text = File.read?(path)
+    text = source?(path)
     next unless text.is_a?(String)
     report.files += 1
     scan_text(path.gsub("\\", "/"), text, rules, report)

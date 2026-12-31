@@ -1,0 +1,11 @@
+[Unit]
+Description=crystaltoiyi: convert the listed Crystal projects, measure them, publish the page
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/iyi-tur/bin/tur.py
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
+Nice=15
+TimeoutStartSec=3h

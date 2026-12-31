@@ -3,6 +3,13 @@
 module mask
 
 import std/text
+import std/file::{File}
+
+# Windows satır sonlu kaynak da `\n` ile okunur: satırı `\n`den bölen kurallar `\r`yi kodda bırakırdı.
+pub def source?(path : String) : String?
+  text = File.read?(path)
+  text.is_a?(String) ? text.gsub("\r\n", "\n") : nil
+end
 
 # `#{...}` içi koddur, örtülmez.
 pub def mask(source : String) : String

@@ -1,5 +1,7 @@
 module convert_test
 
+import std/file::{File}
+import mask::{source?}
 import rules::{Rules, DEFAULT}
 import convert::{decided, rewrite, unrolled}
 
@@ -105,4 +107,11 @@ test "a macro loop over a written list is unrolled" do
   assert_eq("r.a :a", unrolled("{% for f in [:a] %}\n  r.{{ f.id }} {{ f }}\n{% end %}"))
   kept = "{% for f in %w[a] %}\n  {{ f.upcase }}\n{% end %}"
   assert_eq(kept, unrolled(kept))
+end
+
+test "a source with Windows line ends reads like any other" do
+  path = "satir_sonu.tmp"
+  assert_nil(File.write?(path, "a\r\nb\n"))
+  assert_eq("a\nb\n", source?(path))
+  File.delete(path)
 end

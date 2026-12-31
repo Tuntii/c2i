@@ -211,3 +211,8 @@ test "params read through a getter keep what is written" do
   assert_eq("1", held.query.delete("a"))
   assert_eq("q=x", held.query.to_s)
 end
+
+test "params are made from a hash of lists" do
+  assert_eq(["1", "2"], HTTPParams.new({"a" => ["1", "2"]}).fetch_all("a"))
+  assert_eq(0, HTTPParams.new({} of String => Array(String)).size)
+end

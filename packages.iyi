@@ -8,7 +8,7 @@ import std/regex::{Regex}
 import std/file::{File}
 import std/dir::{Dir}
 import std/yaml::{YAML}
-import mask::{mask}
+import mask::{mask, source?}
 import rules::{Rules}
 
 SPACE  = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(class|struct|module|enum|alias|record|annotation)\\s+([A-Z][A-Za-z0-9_:]*)")
@@ -90,7 +90,7 @@ pub def names(source : String, written : String) : Names
   iyi_files(written).each do |path|
     # Çıktının yanına konmuş testler projenin adları değildir.
     next if path.ends_with?("_test.iyi")
-    text = File.read?(path)
+    text = source?(path)
     next unless text.is_a?(String)
     lines = mask(text).split("\n")
     head = lines.index { |line| HEAD === line }
@@ -113,7 +113,7 @@ pub def names(source : String, written : String) : Names
     end
   end
   Dir.glob("#{source.gsub("\\", "/")}/**/*.cr").sorted.each do |path|
-    text = File.read?(path)
+    text = source?(path)
     next unless text.is_a?(String)
     spaces(text).each do |full, kind|
       last = full.rpartition("::")[2]
@@ -187,7 +187,7 @@ end
 pub def exports(folder : String) : Hash(String, Array(String))
   found = {} of String => Array(String)
   iyi_files(folder).each do |path|
-    text = File.read?(path)
+    text = source?(path)
     next unless text.is_a?(String)
     lines = mask(text).split("\n")
     head = lines.find { |line| HEAD === line }

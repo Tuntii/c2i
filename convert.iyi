@@ -8,7 +8,7 @@ import std/regex::{Regex}
 import std/file::{File}
 import std/dir::{Dir}
 import std/process::{Process, ProcessResult}
-import mask::{mask}
+import mask::{mask, source?}
 import rules::{Rules}
 import check::{Report, scan_text}
 import exceptions::{exceptions}
@@ -83,7 +83,7 @@ pub def convert(into : String, rules : Rules, packages : Array(Names) = [] of Na
       File.delete(path)
       next
     end
-    text = File.read?(path)
+    text = source?(path)
     next unless text.is_a?(String)
     text = shapes(text, version)
     if rules.throws?

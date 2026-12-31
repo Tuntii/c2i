@@ -20,7 +20,13 @@ GUESSES = {
   Regex.new("([(\\s][a-z_][a-z0-9_]*) = (\"[^\"]*\")")               => "\\1 : String = \\2",
 }
 SETTER  = Regex.new("^(\\s*)setter\\s+([a-z_][a-z0-9_]*)\\s*:\\s*(.+?)\\s*$")
+SURE    = Regex.new("^(\\s*)(private )?(getter|property)!\\s+@?([a-z_][a-z0-9_]*)(?:\\s*:\\s*(.+?))?\\s*$")
+HASHED  = Regex.new("^(\\s*)def_hash\\s+(.+?)\\s*$")
+HANDED  = Regex.new("^(\\s*)(private )?delegate\\s+(.+?),\\s*to:\\s*(.+?)\\s*$")
 EQUAL   = Regex.new("^(\\s*)def_equals_and_hash\\s+(.+?)\\s*$")
+# `migrate --annotate` parametreye testte gördüğü tek tipi yazar; kaynak her `IO`yu alıyordu.
+SEEN    = Regex.new("([(,]\\s*[a-z_][A-Za-z0-9_]* : )::(?:String::Builder|IO::Memory)([,)])")
+SUNK    = Regex.new("(\\)) : \\(?(?:::[A-Za-z:]+ \\| )*::(?:String::Builder|IO::Memory)(?: \\| ::Nil)?\\)?$")
 WRITES  = Regex.new("^(\\s*)def\\s+(to_s|inspect)\\(([a-z_]+)\\s*:\\s*IO\\).*$")
 SHARED  = Regex.new("^class_getter[ (]([a-z_][a-z0-9_]*)\\)?\\s*(?::\\s*[^{]+)?\\{\\s*(([A-Z][A-Za-z0-9_:]*)\\.new.*?)\\s*\\}\\s*$")
 VERSION = Regex.new("\\{\\{\\s*`shards version[^`]*`[^}]*\\}\\}")
@@ -37,8 +43,13 @@ end
 
 pub def shapes(text : String, version : String) : String
   text = text.gsub(VERSION, version.inspect) if VERSION === text
-  lines = text.split("\n")
-  codes = mask(text).split("\n")
+  lines = text.split("\n").map do |line|
+    next line unless line.lstrip.starts_with?("def ") || line.lstrip.starts_with?("pub def ") || line.lstrip.starts_with?("private def ")
+    wide = line.gsub(SEEN, "\\1IO\\2")
+    # Yazdığı `IO`yu döndürüyorsa dönen değer artık o tek tip değildir; `to_s(io)`nunki kullanılmaz.
+    wide != line && (wide.includes?("def to_s(") || wide.includes?("def inspect(")) ? wide.sub(SUNK, "\\1 : Nil") : wide
+  end
+  codes = mask(lines.join("\n")).split("\n")
   body = [] of String
   open = [] of Type
   impls = [] of String
@@ -87,6 +98,30 @@ pub def shapes(text : String, version : String) : String
       same = fields.map { |field| "#{field} == other.#{field}" }.join(" && ")
       body << "#{pad}def ==(other : self) : Bool" << "#{pad}  #{same}" << "#{pad}end" << ""
       body << "#{pad}def hash : Int32" << "#{pad}  {#{fields.join(", ")}}.hash" << "#{pad}end"
+      next
+    end
+    if (sure = SURE.match(code)) && !open.empty?
+      # `getter! x : T?`: `x` nil ise durur, `x?` nil verir.
+      pad, hidden, name = sure[1], sure[2]? || "", sure[4]
+      given = sure[5]?
+      type = given ? given.sub(" | Nil", "").chomp("?") : nil
+      body << "#{pad}@#{name} : #{type}?" << "" if type
+      body << "#{pad}#{hidden}def #{name}?#{type ? " : #{type}?" : ""}" << "#{pad}  @#{name}" << "#{pad}end" << ""
+      body << "#{pad}#{hidden}def #{name}#{type ? " : #{type}" : ""}" << "#{pad}  @#{name}.not_nil" << "#{pad}end"
+      body << "" << "#{pad}#{hidden}def #{name}=(value#{type ? " : #{type}?" : ""})" << "#{pad}  @#{name} = value" << "#{pad}end" if sure[3] == "property"
+      next
+    end
+    if (hashed = HASHED.match(code)) && !open.empty?
+      body << "#{hashed[1]}def hash : Int32" << "#{hashed[1]}  {#{hashed[2]}}.hash" << "#{hashed[1]}end"
+      next
+    end
+    # shortcut: blok alan metodu iletmez, bir proje isterse `&block` eklenir.
+    if (handed = HANDED.match(code)) && !open.empty?
+      handed[3].split(",").map(&.strip.lchop(':')).each_with_index do |name, at|
+        given = name.ends_with?("=") ? "(value)" : "(*args, **named)"
+        body << "" if at > 0
+        body << "#{handed[1]}#{handed[2]?}def #{name}#{given}" << "#{handed[1]}  #{handed[4]}.#{name}#{given}" << "#{handed[1]}end"
+      end
       next
     end
     if (writes = WRITES.match(code)) && !open.empty?

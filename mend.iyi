@@ -7,7 +7,9 @@ import std/regex::{Regex}
 import std/file::{File}
 import std/json::{JSON, Any}
 import std/process::{Process, ProcessResult}
+import std/dir::{Dir}
 import mask::{mask}
+import guess::{guesses}
 
 COMES = Regex.new("`import ([a-z_0-9/]+)::\\{([A-Za-z0-9_]+)\\}`")
 STRAY = Regex.new("^`Std::([A-Z][A-Za-z]*)` is not imported here")
@@ -26,13 +28,58 @@ pub def mend(iyi : String, into : String, name : String, edits : Array(String)) 
       return nil unless settled?(into, name)
       next
     end
-    break unless fixed?(into, asked.stdout + asked.stderr, edits)
+    said = asked.stdout + asked.stderr
+    break unless fixed?(into, said, edits) || guessed?(iyi, into, name, said, edits)
   end
   # Soru dururken bakılır: silinince ilk hata yine "dönüş tipi yok" olurdu.
   result = Process.run(iyi, ["check", "--no-color", name], chdir: into, env: PLAIN)
   unask(into, name)
   return result.message unless result.is_a?(ProcessResult)
   result.success? ? nil : (result.stderr + result.stdout).strip
+end
+
+def errors_in(said : String) : Array(Any)
+  at = said.index("[{")
+  list = at ? JSON.parse?(said[at..-1]) : nil
+  list ? list.as_a? || [] of Any : [] of Any
+end
+
+def sound?(iyi : String, into : String, name : String) : Bool
+  asked = Process.run(iyi, ["check", name], chdir: into, env: PLAIN)
+  asked.is_a?(ProcessResult) && asked.success?
+end
+
+# Adayı yazar, derleyiciye sorar; aynı hata aynı dosyada sürüyorsa ya da
+# dokunduğu öbür modül bozulduysa geri alır.
+def guessed?(iyi : String, into : String, name : String, said : String, edits : Array(String)) : Bool
+  root = "#{into.gsub("\\", "/")}/"
+  files = {} of String => String
+  Dir.glob("#{root}**/*.iyi").each do |path|
+    short = path.gsub("\\", "/")[root.size..-1].chomp(".iyi")
+    next if short.starts_with?("compat/") || short.starts_with?("lib/") || short.starts_with?(".paket/") || short.ends_with?("_test")
+    text = File.read?(path)
+    files[short] = text if text.is_a?(String)
+  end
+  # Listenin başı hataya giden yoldur, hatanın kendisi değil.
+  errors_in(said).reject { |one| (one["message"].as_s? || "").starts_with?("instantiating ") }.first(3).each do |error|
+    path = (error["file"].as_s? || "").gsub("\\", "/")
+    message = error["message"].as_s? || ""
+    short = files.keys.find { |one| path.ends_with?("/#{root.chomp("/").rpartition("/")[2]}/#{one}.iyi") || path == "#{one}.iyi" }
+    next unless short
+    line = (error["line"].as_i? || 0).to_i
+    guesses(files, short, message, line, (error["column"].as_i? || 0).to_i).each do |guess|
+      next if guess.text == files[guess.path]
+      target = "#{root}#{guess.path}.iyi"
+      File.write(target, guess.text)
+      asked = Process.run(iyi, ["check", "-f", "json", name], chdir: into, env: PLAIN)
+      if asked.is_a?(ProcessResult) && (asked.success? || errors_in(asked.stdout + asked.stderr).none? { |one| one["message"].as_s? == message && (one["file"].as_s? || "").gsub("\\", "/") == path }) && (guess.path == short || sound?(iyi, into, "#{guess.path}.iyi"))
+        edits << "`#{guess.path}.iyi`: #{guess.what} (#{short}.iyi:#{line})"
+        return true
+      end
+      File.write(target, files[guess.path])
+    end
+  end
+  false
 end
 
 private def fixed?(into : String, said : String, edits : Array(String)) : Bool

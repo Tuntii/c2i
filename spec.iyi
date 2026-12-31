@@ -132,11 +132,17 @@ def level(line : String) : Int32
   depth
 end
 
+PLACE = Regex.new(",\\s*file:\\s*[^ ,]+,\\s*line:\\s*[^ ,]+\\s*$")
+
 # `X.should eq(Y)` -> `assert_eq(Y, X)`. Satıra sığmayan beklentide nil.
 def expectation(line : String) : String?
   masked = mask(line)
   found = SHOULD.match(masked)
   return nil unless found
+  # Yardımcının ilettiği yer bilgisi: `should eq(x), file: file, line: line`.
+  if place = PLACE.match(masked)
+    return expectation(line[0...place.begin])
+  end
   indent = found[1]
   subject = line[indent.size, found[2].size]
   denied = !found[3]?.nil?

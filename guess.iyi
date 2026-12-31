@@ -1,0 +1,177 @@
+# Derleyicinin hatasına bakıp olası düzeltmeleri sıralar. Hiçbiri doğru sayılmaz:
+# `mend` her birini yazar, derleyiciye sorar, hatayı gidermeyeni geri alır.
+# Yalnız anlamı değiştirmeyen adaylar burada durur: görünürlük, import, tip, sayı genişletme.
+module guess
+
+import std/text
+import std/regex::{Regex}
+
+pub struct Guess
+  getter path : String
+  getter text : String
+  getter what : String
+
+  def initialize(@path : String, @text : String, @what : String)
+  end
+end
+
+HIDDEN    = Regex.new("([A-Z][A-Za-z0-9_:]*) does not export '([^']+)'")
+NOT_THERE = Regex.new("has no `([A-Za-z0-9_]+)`: nothing by that name is declared in `([^`]+)`")
+OVERRIDES = Regex.new("this method overrides .* which has an explicit return type of ([A-Z][A-Za-z0-9_]*)\\.")
+WIDER     = Regex.new("^expected argument #1 to 'Float64#[^']+' to be Float64, not U?Int[0-9]+")
+UNKNOWN   = Regex.new("^undefined constant (?:::)?([A-Z][A-Za-z0-9_:]*)")
+OPERAND   = Regex.new("^@?[A-Za-z0-9_.]+")
+
+# `term/color_mode` -> `Term::ColorMode`
+def spoken(path : String) : String
+  path.split("/").map { |part| part.split("_").map(&.capitalize).join("") }.join("::")
+end
+
+# *files*: çıktıdaki modüller, köke göre yol (uzantısız) -> metin.
+pub def guesses(files : Hash(String, String), name : String, message : String, line : Int32, column : Int32) : Array(Guess)
+  made = [] of Guess
+  text = files[name]? || ""
+  lines = text.split("\n")
+  return made if line < 1 || line > lines.size
+  row = lines[line - 1]
+  if found = HIDDEN.match(message)
+    wanted = found[2]
+    files.each do |other, source|
+      next unless other != name && (found[1] == spoken(other) || found[1].ends_with?("::#{spoken(other)}"))
+      open = opened(source, wanted)
+      made << Guess.new(other, open, "`#{wanted}` dışa açıldı") if open
+    end
+  end
+  if (found = HIDDEN.match(message)) && message.includes?("from inside it too")
+    bare = row.gsub(Regex.new("(?:[A-Z][A-Za-z0-9_]*::)*[A-Z][A-Za-z0-9_]*\\.#{Regex.escape(found[2])}([^A-Za-z0-9_?!]|$)"), "#{found[2]}\\1")
+    made << Guess.new(name, with_line(text, line, bare), "`#{found[2]}` kendi modülünde adıyla çağrıldı") if bare != row
+  end
+  if (found = NOT_THERE.match(message)) && row.starts_with?("import #{found[2]}::{")
+    head, _, rest = row.partition("{")
+    left = rest.partition("}")[0].split(",").map(&.strip).reject { |one| one == found[1] }
+    lines[line - 1] = left.empty? ? head.chomp("::") : "#{head}{#{left.join(", ")}}"
+    made << Guess.new(name, lines.join("\n"), "olmayan `#{found[1]}` importtan çıktı")
+  end
+  if (found = OVERRIDES.match(message)) && row.lstrip.starts_with?("def ") && row.rstrip.ends_with?(")")
+    lines[line - 1] = "#{row.rstrip} : #{found[1]}"
+    made << Guess.new(name, lines.join("\n"), "ezdiği metodun dönüş tipi yazıldı")
+  end
+  if WIDER.match(message) && column >= 1 && column <= row.size && (found = OPERAND.match(row[column - 1..-1]))
+    at = column - 1 + found[0].size
+    # `x.y(z)`: çağrının sonu bu değildir.
+    unless row[at..-1].starts_with?("(")
+      lines[line - 1] = "#{row[0...at]}.to_f64#{row[at..-1]}"
+      made << Guess.new(name, lines.join("\n"), "tam sayı `to_f64` ile genişletildi")
+    end
+  end
+  if found = UNKNOWN.match(message)
+    full = found[1]
+    last = full.split("::")[-1]
+    if row.strip.starts_with?("include ")
+      files.each do |other, source|
+        body = mixed(other, source, last, other == name)
+        next unless body
+        pad = " " * (row.size - row.lstrip.size)
+        inner = body.split("\n").map { |one| one.empty? ? one : "#{pad}#{one}" }.join("\n")
+        # Aynı `include` dosyada başka sınıflarda da geçer: hepsi birden açılır.
+        whole = text.split("\n").map { |one| one == row ? inner : one }.join("\n")
+        source.split("\n").each { |one| whole = with_header(whole, one) if one.starts_with?("import ") } unless other == name
+        made << Guess.new(name, whole, "`include #{last}` yerine gövdesi yazıldı")
+      end
+    end
+    homes = files.keys.select { |other| other != name && declares?(files[other], last) }
+    if homes.size == 1
+      brought = imported(full == last ? text : text.gsub(Regex.new("(::)?\\b#{Regex.escape(full)}\\b"), last), homes[0], last)
+      made << Guess.new(name, brought, "`#{last}` `#{homes[0]}`den import edildi")
+    end
+  end
+  made
+end
+
+def declares?(source : String, name : String) : Bool
+  Regex.new("(^|\\n)pub (?:(?:abstract )?(?:class|struct|enum|alias|trait) #{name}\\b|#{name}\\s*=)") === source
+end
+
+def with_line(text : String, line : Int32, row : String) : String
+  lines = text.split("\n")
+  lines[line - 1] = row
+  lines.join("\n")
+end
+
+def with_header(text : String, row : String) : String
+  lines = text.split("\n")
+  return text if lines.includes?(row)
+  head = lines.index { |line| line.starts_with?("module ") } || -1
+  (lines[0..head] + ["", row] + lines[head + 1..-1]).join("\n")
+end
+
+ASKED = Regex.new(" : NoReturn # c2i$")
+
+# Karıştırılan modülün gövdesi: ya dosyanın kendisidir ya da içindeki `module Ad`.
+# `macro included` açılır, `abstract def` sınıfın kendi def'idir, düşer.
+def mixed(path : String, source : String, name : String, own : Bool) : String?
+  lines = source.split("\n")
+  if at = lines.index { |line| line == "module #{name}" || line == "pub module #{name}" }
+    stop = at + 1
+    while stop < lines.size && lines[stop] != "end"
+      stop += 1
+    end
+    lines = lines[at + 1...stop].map { |line| line.starts_with?("  ") ? line[2..-1] : line }
+  elsif !own && spoken(path).split("::")[-1] == name
+    lines = lines.reject { |line| line.starts_with?("module ") || line.starts_with?("import ") }
+  else
+    return nil
+  end
+  made = [] of String
+  hook = false
+  lines.each do |line|
+    line = (line.starts_with?("pub ") ? line[4..-1] : line).sub(ASKED, "")
+    if line == "macro included"
+      hook = true
+    elsif hook && line == "end"
+      hook = false
+    elsif hook
+      made << (line.starts_with?("  ") ? line[2..-1] : line)
+    elsif !line.starts_with?("abstract def ")
+      made << line
+    end
+  end
+  made.join("\n").strip
+end
+
+# Modülün kendi def'i ya da makrosu `pub` olur; bilerek `private` yazılana dokunulmaz.
+def opened(source : String, name : String) : String?
+  lines = source.split("\n")
+  at = lines.index { |line| Regex.new("^(def|macro) (self\\.)?#{Regex.escape(name)}([ (:]|$)") === line }
+  return nil unless at
+  lines[at] = "pub #{typed(lines[at])}"
+  lines.join("\n")
+end
+
+PARAMS = Regex.new("^(def [^(]+\\()([^()]*)(\\).*)$")
+
+# Dışa açılan def'in her parametresi tip ister. Yazılmamışsa String denenir: çağıran
+# başka şey veriyorsa derleyici reddeder ve aday geri alınır.
+def typed(line : String) : String
+  found = PARAMS.match(line)
+  return line unless found
+  given = found[2].split(",").map do |one|
+    bare = one.strip
+    next bare if bare.empty? || bare.includes?(" : ") || bare.starts_with?("&") || bare.starts_with?("*")
+    head, equal, value = bare.partition(" = ")
+    "#{head} : String#{equal}#{value}"
+  end
+  "#{found[1]}#{given.join(", ")}#{found[3]}"
+end
+
+def imported(text : String, from : String, name : String) : String
+  lines = text.split("\n")
+  at = lines.index { |line| line.starts_with?("import #{from}::{") }
+  if at
+    return text if Regex.new("[{ ]#{name}[,}]") === lines[at]
+    lines[at] = lines[at].sub("{", "{#{name}, ")
+    return lines.join("\n")
+  end
+  head = lines.index { |line| line.starts_with?("module ") } || -1
+  (lines[0..head] + ["", "import #{from}::{#{name}}"] + lines[head + 1..-1]).join("\n")
+end

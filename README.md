@@ -130,7 +130,8 @@ translate stays as it was, and the line is reported.
 
 ## Results on Kemal
 
-[Kemal](https://github.com/kemalcr/kemal) 1.15 and its three shards, straight from `convert`:
+[Kemal](https://github.com/kemalcr/kemal/tree/4e93873) at `4e93873`, nine commits past 1.15.0, and its three shards,
+straight from `convert`:
 
 - All 19 modules compile. 24 places are left for a person.
 - The converted Kemal answers real requests with its default settings. It serves static files, streams
@@ -159,6 +160,8 @@ CPU time per request for the same app, in µs, median of 6 rounds on a quiet ser
 No difference on `/`; `/users/7` is 11% slower and `/json` 7%. The rest of the gap is allocation: iyi's
 own HTTP server allocates 74-101 times per request, Kemal 23-31 times. This measures the hand-finished
 kemal-iyi, in the version just before SSE and WebSocket support went into its HTTP package.
+
+Ten more projects are converted and tested every four hours: [iyi.tuntii.com](https://iyi.tuntii.com).
 
 ## Limits
 

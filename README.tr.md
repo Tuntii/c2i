@@ -64,7 +64,7 @@ arkadaşlarına döner. `--in ÇIKTI` verilirse türleri `convert`in çıktısı
 [ornek/kemal-iyi](ornek/kemal-iyi) Kemal'in çekirdeği, `convert` çıktısından elle bitirildi ve
 Kemal'in kendi testlerinden 343'ünü geçiyor. Neyin farklı, neyin eksik olduğu README'sinde.
 
-Elle bitirilmeyen, doğrudan `convert` çıktısı olan Kemal'in 19 modülünün 19'u derleniyor ve gerçek istek
+Elle bitirilmeyen, doğrudan `convert` çıktısı olan Kemal'in (`4e93873`, 1.15.0'dan dokuz commit sonrası) 19 modülünün 19'u derleniyor ve gerçek istek
 karşılıyor, varsayılan ayarla: statik dosya sunuyor, SSE parça parça akıyor, WebSocket konuşuyor
 ([duman.iyi](bench/kemal-test/duman.iyi), [canli.iyi](bench/kemal-test/canli.iyi)). Kemal'in 646 testinden 526'sı geçiyor, 18'i
 kalıyor, 102'si derlenmiyor. Kalanların bir kısmı davranış farkı değil: iyi, içeriği aynı ama türü farklı iki
@@ -78,6 +78,8 @@ Hash'i eşit saymaz.
 | radix | 5 | 5 | 61'in 61'i, elle dokunmadan |
 | backtracer | 4 | 4 | 28'in 20'si, `$~` satırları elle yazılınca; kalan 8 `caller` istiyor |
 | exception_page | 2 | 2 | testleri tarayıcı ister, koşulmadı; sayfa üretildi ve kaçışı denetlendi |
+
+On proje daha dört saatte bir çevrilip sınanıyor: [iyi.tuntii.com](https://iyi.tuntii.com).
 
 ## Ayar
 

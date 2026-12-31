@@ -118,6 +118,12 @@ pub class HTTPParams
   def initialize(@all : Params = Params.new)
   end
 
+  # Crystal'inki gibi `{"a" => ["1", "2"]}`den de kurulur.
+  def initialize(given : Hash(String, Array(String)))
+    @all = Params.new
+    given.each { |key, values| values.each { |value| @all.add(key, value) } }
+  end
+
   def self.parse(text : String) : HTTPParams
     HTTPParams.new(Params.parse(text))
   end
