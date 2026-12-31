@@ -1,0 +1,138 @@
+# `check`: ağacı okur, neyin kendiliğinden geçeceğini ve neyin kalacağını sayar.
+module check
+
+import std/text
+import std/regex::{Regex}
+import std/file::{File}
+import std/dir::{Dir}
+import std/yaml::{YAML}
+import mask::{mask}
+import rules::{Rules, Rule}
+
+pub struct Finding
+  getter file : String
+  getter line : Int32
+  getter id : String
+  getter kind : String
+  getter code : String
+  getter why : String
+  getter do_this : String
+
+  def initialize(@file : String, @line : Int32, @id : String, @kind : String, @code : String, @why : String, @do_this : String)
+  end
+end
+
+pub class Report
+  getter findings : Array(Finding)
+  property files : Int32
+  property lines : Int32
+
+  def initialize
+    @findings = [] of Finding
+    @files = 0
+    @lines = 0
+  end
+
+  def count(kind : String) : Int32
+    @findings.count { |f| f.kind == kind }
+  end
+
+  # Elle bakılacak ayrı satırlar: bir satırdaki iki bulgu bir satırdır.
+  def open_lines : Int32
+    seen = {} of String => Bool
+    @findings.each { |f| seen["#{f.file}:#{f.line}"] = true unless f.kind == "auto" || f.line == 0 }
+    seen.size
+  end
+end
+
+REQUIRE = Regex.new("^\\s*require\\s+\"([^\"]+)\"")
+NAME_GOES_ON = Regex.new("^[A-Za-z0-9_!?]")
+REOPEN  = Regex.new("^\\s*(?:abstract\\s+)?(?:class|struct|module|enum)\\s+(?:::)?([A-Z][A-Za-z0-9]*)")
+
+# Yeniden açılırsa Crystal'in türü açılmış olan adlar.
+LIBRARY = %w(Array Hash String Int32 Int64 UInt8 Float64 Bool Char Symbol Object Nil Proc Range Regex Set
+  Time File Dir IO HTTP JSON YAML URI Log MIME Exception Enumerable Iterator Number Struct Reference Tuple
+  NamedTuple Process Socket OpenSSL Digest Random Base64 Path Channel Fiber Mutex)
+
+pub def scan(root : String, rules : Rules) : Report
+  report = Report.new
+  shards(root, rules, report)
+  source = File.directory?(File.join(root, "src")) ? File.join(root, "src") : root
+  Dir.glob("#{source.gsub("\\", "/")}/**/*.cr").sorted.each do |path|
+    text = File.read?(path)
+    next unless text.is_a?(String)
+    report.files += 1
+    scan_text(path.gsub("\\", "/"), text, rules, report)
+  end
+  report
+end
+
+pub def scan_text(file : String, text : String, rules : Rules, report : Report, written : Bool = false) : Nil
+  original = text.split("\n")
+  mask(text).split("\n").each_with_index do |masked, index|
+    next if masked.blank?
+    report.lines += 1
+    raw = original[index]
+    if found = REQUIRE.match(raw)
+      required(file, index + 1, found[1], rules, report) unless masked.lstrip.empty? || !masked.lstrip.starts_with?("require")
+      next
+    end
+    if (found = REOPEN.match(masked)) && LIBRARY.includes?(found[1])
+      report.findings << Finding.new(file, index + 1, "reopen", "blocker", raw.strip,
+        "`#{found[1]}` bu projenin türü değil, yeniden açılamaz",
+        "Kendi türünü sar ya da `trait` ve `impl` yaz")
+    end
+    rules.calls.each do |from, to|
+      next unless called?(masked, from)
+      report.findings << Finding.new(file, index + 1, "call", "auto", raw.strip, "`#{from}` adı değişti", to)
+    end
+    rules.list.each do |id, rule|
+      next if id == "bang-call" && rules.calls.any? { |from, _| called?(masked, from) }
+      next unless rule.match === masked
+      kind = rule.kind
+      if kind == "throw"
+        # Çıktıda kalan `rescue`yu araç çevirememiştir; `raise` orada bilerek durur.
+        next if written && !["rescue", "ensure"].includes?(id)
+        kind = !rules.throws? ? "manual" : written ? "blocker" : "auto"
+      end
+      report.findings << Finding.new(file, index + 1, id, kind, raw.strip, rule.why, rule.do_this)
+    end
+  end
+end
+
+def called?(masked : String, name : String) : Bool
+  found = masked.index(".#{name}")
+  while found
+    after = masked[found + name.size + 1..-1]
+    return true if after.empty? || !(NAME_GOES_ON === after)
+    found = masked.index(".#{name}", found + 1)
+  end
+  false
+end
+
+private def required(file : String, line : Int32, name : String, rules : Rules, report : Report) : Nil
+  return if name.starts_with?(".") # projenin kendi dosyası: convert import yazar
+  if module_name = rules.requires[name]? || rules.shards[name]?
+    report.findings << Finding.new(file, line, "require", "auto", "require \"#{name}\"", "iyi modülü var", module_name)
+  elsif !rules.shards.has_key?(name) && !report.findings.any? { |f| f.id == "shard" && f.code == name }
+    report.findings << Finding.new(file, line, "require", "blocker", "require \"#{name}\"",
+      "iyi karşılığı bilinmiyor", "Karşılığını c2i.toml içinde [requires] ya da [shards] altına yaz")
+  end
+end
+
+private def shards(root : String, rules : Rules, report : Report) : Nil
+  text = File.read?(File.join(root, "shard.yml"))
+  return unless text.is_a?(String)
+  doc = YAML.parse?(text)
+  return unless doc
+  node = doc["dependencies"]?
+  table = node ? node.as_h? : nil
+  return unless table
+  table.each do |key, _|
+    name = key.as_s? || ""
+    to = rules.shards[name]? || ""
+    report.findings << Finding.new("shard.yml", 0, "shard", to.empty? ? "blocker" : "auto", name,
+      to.empty? ? "bu shard'ın iyi paketi yok" : "iyi paketi var",
+      to.empty? ? "Önce shard'ı taşı ya da c2i.toml içinde [shards] altına paketini yaz" : "iyi get #{to}")
+  end
+end

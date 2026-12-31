@@ -1,0 +1,218 @@
+# Crystal'in `HTTP::StaticFileHandler`ı: klasördeki dosyaları sunar. Alt sınıfın
+# ezebildiği metotların adı ve sırası Crystal'inkiyle aynıdır.
+module compat/static
+
+import std/dir::{Dir}
+import std/file::{File}
+import std/html::{HTML}
+import std/path::{Path}
+import std/text
+import std/time::{Time}
+import std/uri::{URI}
+import compat/crystal
+import compat/crystal::{Escapes}
+import compat/http::{FileType, HTTPContext, HTTPDate, HTTPHandler, HTTPHeaders, HTTPServerResponse}
+
+pub class StaticFiles < HTTPHandler
+  # `gzip --keep` bazı dosya sistemlerinde saatin kesrini düşürür.
+  TIME_DRIFT = Time::Span.milliseconds(10)
+
+  @public_dir : Path
+  @fallthrough : Bool
+  @directory_listing : Bool
+
+  def initialize(public_dir : String, @fallthrough : Bool = true, @directory_listing : Bool = true)
+    @public_dir = Path.new(public_dir).expand
+  end
+
+  def call(context : HTTPContext) : Error?
+    unless ["GET", "HEAD"].includes?(context.request.method)
+      return call_next(context) if @fallthrough
+      context.response.status_code = 405
+      context.response.headers.add("Allow", "GET, HEAD")
+      return nil
+    end
+
+    asked = request_path(Escapes.decode(context.request.path))
+    # Dosya adında NUL olmaz.
+    if asked.includes?("\0")
+      context.response.respond_with_status(400)
+      return nil
+    end
+
+    request_path = Path.posix(asked)
+    expanded_path = request_path.expand("/")
+    # iyi'nin `expand`i sondaki `/`yi düşürür, Crystal'inki tutar.
+    expanded_path = expanded_path.slashed if request_path.ends_with_separator?
+    info, file_path = file_info(expanded_path)
+
+    if normalized = normalize_request_path(context, request_path, expanded_path, info)
+      redirect_to(context, normalized)
+      return nil
+    end
+
+    return call_next(context) unless info
+
+    if info.directory?
+      directory_index(context, request_path, file_path)
+    elsif info.file?
+      serve_file_with_cache(context, info, file_path)
+    else
+      # FIFO, aygıt, soket
+      return call_next(context)
+    end
+    nil
+  end
+
+  # İsteğin yolundan klasördeki yol; alt sınıf değiştirebilir.
+  protected def request_path(path : String) : String
+    path
+  end
+
+  private def normalize_request_path(context : HTTPContext, request_path : Path, expanded_path : Path, file_info) : Path?
+    if @directory_listing && file_info && file_info.directory? && !request_path.ends_with_separator?
+      expanded_path.slashed
+    elsif request_path != expanded_path
+      expanded_path
+    end
+  end
+
+  # iyi'nin `Path#join`i `/` ile başlayan parçayı kökün yerine koyar: yol metin
+  # olarak eklenir. Windows'ta `\` ve `C:` klasörün dışına çıkarırdı.
+  # iyi'nin `Path#join`i `/` ile başlayan parçayı kökün yerine koyar: yol metin
+  # olarak eklenir. Windows'ta `\` ve `C:` klasörün dışına çıkarırdı.
+  private def slashed(path : Path) : Path
+    path.ends_with_separator? ? path : Path.posix("#{path}/")
+  end
+
+  private def file_info(expanded_path : Path)
+    asked = expanded_path.to_s
+    file_path = Path.new("#{@public_dir}#{asked}")
+    {% if flag?(:win32) %}
+      return {nil, file_path} if asked.includes?("\\") || asked.includes?(":")
+    {% end %}
+    {File.info?(file_path), file_path}
+  end
+
+  private def serve_file_with_cache(context : HTTPContext, file_info, file_path : Path)
+    last_modified = Time.unix(file_info.modification_time)
+    add_cache_headers(context.response.headers, last_modified)
+    if cache_request?(context, last_modified)
+      context.response.status_code = 304
+      return
+    end
+    serve_file_compressed(context, file_info, file_path, last_modified)
+  end
+
+  private def serve_file_compressed(context : HTTPContext, file_info, file_path : Path, last_modified : Time)
+    original = file_path
+    if context.request.headers.includes_word?("Accept-Encoding", "gzip")
+      packed = Path.new("#{file_path}.gz")
+      if (found = File.info?(packed)) && last_modified - Time.unix(found.modification_time) < TIME_DRIFT
+        file_path = packed
+        file_info = found
+        context.response.headers["Content-Encoding"] = "gzip"
+      end
+    end
+    serve_file(context, file_info, file_path, original, last_modified)
+  end
+
+  private def serve_file(context : HTTPContext, file_info, file_path : Path, original_file_path : Path, last_modified : Time)
+    context.response.content_type = FileType.from_filename(original_file_path.to_s, "application/octet-stream")
+    # shortcut: dosya bütün okunur, cevap da bütün gönderilir; cevap akıtılınca parça parça oku.
+    text = File.read?(file_path.to_s)
+    unless text.is_a?(String)
+      # Okunamayan dosyanın varlığı söylenmez.
+      context.response.respond_with_status(404)
+      return
+    end
+    context.response.headers["Accept-Ranges"] = "bytes"
+    if asked = context.request.headers["Range"]?
+      serve_file_range(context, text, asked)
+    else
+      context.response.content_length = text.bytesize
+      context.response.print text
+    end
+  end
+
+  # shortcut: birden çok aralık istenince dosyanın tamamı gider (RFC 9110 izin verir); `multipart/byteranges` gerekirse yaz.
+  private def serve_file_range(context : HTTPContext, text : String, asked : String)
+    size = text.bytesize.to_i64
+    response = context.response
+    if !asked.starts_with?("bytes=")
+      response.headers["Content-Range"] = "bytes */#{size}"
+      response.status_code = 416
+      return
+    end
+    asked = asked[6, asked.bytesize - 6].strip
+    if asked.includes?(",")
+      response.content_length = text.bytesize
+      response.print text
+      return
+    end
+    first, dash, last = asked.partition("-")
+    from = first.to_i64?
+    to = last.to_i64?
+    if dash.empty? || (from.nil? && to.nil?) || (from.nil? && !first.empty?) || (to.nil? && !last.empty?) || (from && to && from > to)
+      response.respond_with_status(400)
+      return
+    end
+    if from.nil?
+      count = to || 0_i64
+      from = count > size ? 0_i64 : size - count
+      to = size - 1
+    end
+    if from >= size
+      response.headers["Content-Range"] = "bytes */#{size}"
+      response.status_code = 416
+      return
+    end
+    to = size - 1 if to.nil? || to >= size
+    response.status_code = 206
+    response.headers["Content-Range"] = "bytes #{from}-#{to}/#{size}"
+    response.print text[from.to_i32, (to - from + 1).to_i32]
+  end
+
+  private def redirect_to(context : HTTPContext, path : Path)
+    query = context.request.query
+    context.response.redirect("#{URI.encode_path(path.to_s)}#{query ? "?#{query}" : ""}")
+  end
+
+  private def add_cache_headers(response_headers : HTTPHeaders, last_modified : Time) : Nil
+    response_headers["Etag"] = etag(last_modified)
+    response_headers["Last-Modified"] = HTTPDate.format(last_modified)
+  end
+
+  private def cache_request?(context : HTTPContext, last_modified : Time) : Bool
+    if asked = context.request.if_none_match
+      own = context.response.headers["Etag"]?
+      asked.any? { |tag| tag == "*" || tag == own }
+    elsif since = context.request.headers["If-Modified-Since"]?
+      time = HTTPDate.parse(since)
+      time ? last_modified <= time + Time::Span.seconds(1) : false
+    else
+      false
+    end
+  end
+
+  private def etag(modification_time : Time) : String
+    "W/\"#{modification_time.to_unix}\""
+  end
+
+  private def directory_index(context : HTTPContext, request_path : Path, path : Path)
+    return call_next(context) unless @directory_listing
+    context.response.content_type = "text/html; charset=utf-8"
+    directory_listing(context.response, request_path, path)
+    nil
+  end
+
+  private def directory_listing(io : HTTPServerResponse, request_path : Path, path : Path) : Nil
+    title = "Directory listing for #{HTML.escape(request_path.to_s)}"
+    base = URI.encode_path(request_path.to_s)
+    io.print "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <title>#{title}</title>\n  </head>\n  <body>\n    <h2>#{title}</h2>\n    <hr/>\n    <ul>\n"
+    Dir.each_child(path) do |entry|
+      io.print "        <li>\n          <a href=\"#{base}#{URI.encode_path(entry)}\">#{HTML.escape(entry)}</a>\n        </li>\n"
+    end
+    io.print "    </ul>\n  </body>\n</html>\n"
+  end
+end

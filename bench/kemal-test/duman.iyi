@@ -1,0 +1,43 @@
+module duman_test
+
+import kemal_and_others
+import std/http::{HTTP, Response}
+import std/file::{File}
+import compat/crystal
+import compat/exceptions::{ArgumentError, throw}
+
+def asked(said : Response | Error | Nil) : String
+  said.is_a?(Response) ? "#{said.status} #{said.body}" : said.is_a?(Error) ? "HATA #{said.message}" : "nil"
+end
+
+test "converted Kemal serves requests" do
+  KemalAndOthers.get("/") { |env| "merhaba" }
+  KemalAndOthers.get("/users/:id") { |env| "no #{env.params.url["id"]} #{env.params.query["q"]?}" }
+  KemalAndOthers.post("/form") { |env| env.params.body["a"] }
+  KemalAndOthers.get("/bom") { |env| throw ArgumentError.new("bom") }
+  KemalAndOthers.before_all { |env| env.response.headers["X-A"] = "1" }
+  config = KemalAndOthers.config
+  config.env = "production"
+  config.port = 0
+  config.host_binding = "127.0.0.1"
+  config.public_folder = "./static"
+  group do |g|
+    g.spawn(unit: :same) { KemalAndOthers.run(0, [] of String, false); 0 }
+    until (server = config.server) && server.listening?
+      sleep(5)
+    end
+    url = "http://#{server.addresses[0]}"
+    assert_eq("200 merhaba", asked(HTTP.get("#{url}/")))
+    assert_eq("200 no 7 x", asked(HTTP.get("#{url}/users/7?q=x")))
+    assert_eq("200 b c", asked(HTTP.post("#{url}/form", "a=b%20c", {"Content-Type" => "application/x-www-form-urlencoded"})))
+    assert_eq("200 #{File.read("static/dir/test.txt")}", asked(HTTP.get("#{url}/dir/test.txt")))
+    first = HTTP.get("#{url}/")
+    assert(first.is_a?(Response) && first.headers["X-A"]? == "1" && first.headers["Content-Type"]? == "text/html")
+    lost = asked(HTTP.get("#{url}/yok"))
+    assert(lost.starts_with?("404 ") && lost.includes?("doesn't know this way"))
+    assert(asked(HTTP.get("#{url}/bom")).starts_with?("500 "))
+    assert_eq("200 merhaba", asked(HTTP.get("#{url}/")))
+    KemalAndOthers.stop
+    0
+  end
+end

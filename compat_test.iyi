@@ -1,0 +1,213 @@
+@[Unsafe("sınama çıkışı işaretçiyle yazılır")]
+module compat_test
+
+import std/io::{Memory}
+import std/http::{HTTP, Request, Response}
+import std/io::{Memory}
+import compat/http::{FileType, HTTPContext, HTTPDate, HTTPHandler, HTTPHeaders, HTTPParams, HTTPRequest, HTTPServer, HTTPServerResponse, HTTPStatus, answer, json_text, link, wire}
+
+class Stamp < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    context.response.headers["X-Stamp"] = "1"
+    call_next(context)!
+    context.response.headers["X-After"] = "1"
+    nil
+  end
+end
+
+struct Refused
+  def initialize
+  end
+end
+
+impl Error for Refused
+  def message : String
+    "refused"
+  end
+end
+
+class Refuse < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    Refused.new
+  end
+end
+
+class Mend < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    context.response.print "mended" if call_next(context).is_a?(Refused)
+    nil
+  end
+end
+
+class Hello < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    return call_next(context) unless context.request.path == "/"
+    context.response.content_type = "text/plain"
+    context.response << "mer" << "haba"
+    context.response.close
+    context.response.print "atılır"
+    nil
+  end
+end
+
+def get(path : String) : Request
+  Request.new("GET", path, nil, {} of String => String, "")
+end
+
+test "the chain runs in order and a closed response keeps its body" do
+  answered = answer(link([Stamp.new, Hello.new] of HTTPHandler), get("/"))
+  assert_eq(answered.status, 200)
+  assert_eq(answered.body, "merhaba")
+  assert_eq(answered.header("x-stamp"), "1")
+end
+
+test "the end of the chain is 404" do
+  assert_eq(answer(link([Stamp.new, Hello.new] of HTTPHandler), get("/yok")).status, 404)
+end
+
+test "an error skips what follows call_next! until a handler takes it" do
+  answered = answer(link([Mend.new, Stamp.new, Refuse.new] of HTTPHandler), get("/"))
+  assert_eq(answered.body, "mended")
+  assert_eq(answered.header("X-Stamp"), "1")
+  assert_nil(answered.header("X-After"))
+  assert_eq(answer(link([Stamp.new, Refuse.new] of HTTPHandler), get("/")).status, 500)
+end
+
+test "a request's headers ignore case and its method can change" do
+  sent = HTTPContext.new(Request.new("POST", "/a", "b=1", {"content-type" => "text/x"}, "")).request
+  assert_eq(sent.headers["Content-Type"], "text/x")
+  assert_eq(sent.resource, "/a?b=1")
+  assert_nil(sent.body)
+  sent.method = "PUT"
+  assert_eq(sent.method, "PUT")
+  made = HTTPRequest.new("GET", "/x?q=1", HTTPHeaders.of({"A" => "1"}), "body")
+  assert_eq([made.path, made.query, made.headers["a"], (made.body || raise "no body").read_all], ["/x", "q=1", "1", "body"])
+end
+
+class Counting < IyiIO
+  getter seen : Int32 = 0
+
+  def initialize(@response : HTTPServerResponse)
+    super(-1_i64, 1)
+    @under = @response.output
+  end
+
+  def write(bytes : Pointer(UInt8), count : Int32) : Nil
+    @seen += count
+  end
+
+  def close : Nil
+    @response.content_length = @seen
+    @under.close
+  end
+end
+
+test "an output put in front counts and closes" do
+  response = HTTPServerResponse.new
+  response.output = Counting.new(response)
+  response.print "abc"
+  response.close
+  assert_eq({"", "3", true}, {response.body, response.headers["Content-Length"], response.closed?})
+end
+
+class Bomb < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    raise "bom" if context.request.path == "/bom"
+    call_next(context)
+  end
+end
+
+test "a server answers, survives a panic and closes" do
+  server = HTTPServer.new([Bomb.new] of HTTPHandler)
+  server.bind_tcp("127.0.0.1", 0)
+  url = "http://#{server.addresses[0]}"
+  group do |g|
+    g.spawn(unit: :same) { server.listen; 0 }
+    bad = HTTP.get("#{url}/bom")
+    assert(!bad.is_a?(Response) || bad.status == 500)
+    good = HTTP.get("#{url}/yok")
+    assert(good.is_a?(Response) && good.status == 404)
+    server.close
+    0
+  end
+  assert(server.closed?)
+end
+
+def code_of(status : HTTPStatus) : Int32
+  status.code
+end
+
+test "a status from a symbol and from any number" do
+  assert_eq({405, 499}, {code_of(:method_not_allowed), HTTPStatus.new(499).code})
+  assert(HTTPStatus.new(404).not_found? && HTTPStatus.new(404) == HTTPStatus::NOT_FOUND)
+end
+
+test "dates and file types as Crystal names them" do
+  date = "Sun, 06 Nov 1994 08:49:37 GMT"
+  read = HTTPDate.parse(date) || raise "not read"
+  assert_eq(date, HTTPDate.format(read))
+  assert(HTTPDate.parse("dün").nil?)
+  assert_eq({"text/html", "x/y"}, {FileType.from_filename("a/b.html", "x/y"), FileType.from_filename("html", "x/y")})
+end
+
+test "status and cookies" do
+  response = HTTPServerResponse.new
+  response.status = HTTPStatus::NOT_FOUND
+  assert_eq({404, true, true, "Not Found"}, {response.status_code, response.status.not_found?, response.status.client_error?, response.status.description})
+  response.cookies["a"] = "1"
+  assert_includes(response.to_response.headers["Set-Cookie"], "a=1")
+end
+
+test "a response over an io writes itself when it closes" do
+  io = Memory.new
+  response = HTTPServerResponse.new(io)
+  response.status_code = 201
+  response.print "ab"
+  assert_eq("", io.to_s)
+  response.close
+  assert(io.to_s.starts_with?("HTTP/1.1 201 Created\r\n") && io.to_s.ends_with?("\r\n\r\nab"))
+  io = Memory.new
+  response = HTTPServerResponse.new(io)
+  response.print "ab"
+  response.flush
+  response.status_code = 500
+  response.print "c" * 17
+  response.close
+  assert_eq({200, "ab#{"c" * 17}"}, {wire(io).status, wire(io).body})
+end
+
+test "headers ignore case, [] replaces and add appends" do
+  h = HTTPHeaders.new
+  h["Set-Cookie"] = "a"
+  h.add("set-cookie", "b")
+  all = [] of String
+  h.each { |_, value| all << value }
+  assert_eq(all.join(","), "a,b")
+  assert_eq(h["Set-Cookie"], "a,b")
+  h["SET-COOKIE"] = "c"
+  assert_eq(h["set-cookie"], "c")
+end
+
+test "json_text writes named tuples, also inside arrays and hashes" do
+  assert_eq(%({"id":1,"ad":"a\\"","l":[1,2],"n":{"x":null,"b":true}}), json_text({id: 1, ad: "a\"", l: [1, 2], n: {x: nil, b: true}}))
+  assert_eq(%([{"a":1}]), json_text([{a: 1}]))
+  assert_eq(%({"k":{"z":2}}), json_text({"k" => {z: 2}}))
+  mixed = [1, {a: nil}, "x"]
+  assert_eq(%([1,{"a":null},"x"]), json_text(mixed))
+end
+
+test "a request takes its body from an IO too" do
+  assert_eq("a=1", HTTPRequest.new("POST", "/", nil, Memory.new("a=1")).body.to_s)
+end
+
+class Held
+  getter query : HTTPParams = HTTPParams.parse("a=1&a=2")
+end
+
+test "params read through a getter keep what is written" do
+  held = Held.new
+  held.query["q"] = "x"
+  assert_eq({"x", ["1", "2"], "1"}, {held.query["q"], held.query.fetch_all("a"), held.query.to_h["a"]})
+  assert_eq("1", held.query.delete("a"))
+  assert_eq("q=x", held.query.to_s)
+end

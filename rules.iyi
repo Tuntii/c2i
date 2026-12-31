@@ -1,0 +1,85 @@
+# Kural dosyasını okur. Projenin `c2i.toml`'u gömülü kuralların üstüne yazar.
+module rules
+
+import std/regex::{Regex}
+import std/toml::{TOML, Any, TOMLError}
+
+pub DEFAULT = {{ read_file("rules/default.toml") }}
+
+pub struct Rule
+  getter id : String
+  getter kind : String
+  getter match : Regex
+  getter why : String
+  getter do_this : String
+  getter replace : String
+
+  def initialize(@id : String, @kind : String, @match : Regex, @why : String, @do_this : String, @replace : String)
+  end
+end
+
+pub class Rules
+  getter requires : Hash(String, String)
+  getter shards : Hash(String, String)
+  getter calls : Hash(String, String)
+  getter types : Hash(String, String)
+  getter bases : Hash(String, String)
+  getter open : Hash(String, String)
+  getter missing : Hash(String, String)
+  getter list : Hash(String, Rule)
+
+  def initialize
+    @requires = {} of String => String
+    @shards = {} of String => String
+    @calls = {} of String => String
+    @types = {} of String => String
+    @bases = {} of String => String
+    @open = {} of String => String
+    @missing = {} of String => String
+    @list = {} of String => Rule
+  end
+
+  # `raise`/`rescue` `compat/exceptions`e mi çevrilsin, elle mi kalsın?
+  def throws? : Bool
+    rule = @list["rescue"]?
+    rule ? rule.kind == "throw" : false
+  end
+
+  # Yanlış bir kural dosyası sessizce geçilmez: cümlesi döner.
+  def add(text : String) : String?
+    doc = TOML.parse(text)
+    return doc.message if doc.is_a?(TOMLError)
+    {"requires" => @requires, "shards" => @shards, "calls" => @calls, "types" => @types, "bases" => @bases, "open" => @open, "missing" => @missing}.each do |name, into|
+      if (node = doc[name]?) && (table = node.as_h?)
+        table.each { |key, value| into[key] = value.as_s? || "" }
+      end
+    end
+    problem : String? = nil
+    node = doc["rule"]?
+    items = node ? node.as_a? : nil
+    (items || [] of Any).each do |item|
+      id = word(item, "id")
+      kind = word(item, "kind")
+      if kind == "off"
+        @list.delete(id)
+        next
+      end
+      unless ["auto", "manual", "blocker", "throw"].includes?(kind)
+        problem ||= "kural `#{id}`: kind auto, manual, blocker, throw ya da off olmalı, `#{kind}` değil"
+        next
+      end
+      compiled = Regex.compile(word(item, "match"))
+      unless compiled.is_a?(Regex)
+        problem ||= "kural `#{id}`: match düzenli ifade değil"
+        next
+      end
+      @list[id] = Rule.new(id, kind, compiled, word(item, "why"), word(item, "do"), word(item, "replace"))
+    end
+    problem
+  end
+
+  private def word(item : Any, key : String) : String
+    node = item[key]?
+    node ? node.as_s? || "" : ""
+  end
+end

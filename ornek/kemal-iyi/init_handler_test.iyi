@@ -1,0 +1,49 @@
+module init_handler_test
+
+import compat/http::{HTTPContext, HTTPHandler, HTTPRequest}
+import core/handlers::{InitHandler}
+
+import std/time::{Time}
+import kemal::*
+import spec_helper::*
+
+class Quiet < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    nil
+  end
+end
+
+test "initializes context with Content-Type: text/html" do
+  before_each
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  InitHandler::INSTANCE.next = Quiet.new
+  InitHandler::INSTANCE.call(context)
+  assert_eq("text/html", context.response.headers["Content-Type"])
+end
+
+test "initializes context with Date header" do
+  before_each
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  InitHandler::INSTANCE.call(context)
+  date = Time.parse_rfc1123(context.response.headers["Date"]? || "")
+  assert(date.is_a?(Time) && (Time.utc - date).total_seconds.abs < 2)
+end
+
+test "does not initialize context with X-Powered-By by default" do
+  before_each
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  InitHandler::INSTANCE.call(context)
+  assert_nil(context.response.headers["X-Powered-By"]?)
+end
+
+test "initializes context with X-Powered-By: Kemal when enabled" do
+  before_each
+  Kemal.config.powered_by_header = true
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  InitHandler::INSTANCE.call(context)
+  assert_eq("Kemal", context.response.headers["X-Powered-By"])
+end

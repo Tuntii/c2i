@@ -1,0 +1,31 @@
+module form_test
+
+import compat/crystal
+import compat/exceptions::{MultipartError, raised}
+import compat/form::{FormData}
+import compat/http::{HTTPHeaders, HTTPRequest}
+
+def posted(body : String) : HTTPRequest
+  HTTPRequest.new("POST", "/", HTTPHeaders.of({"Content-Type" => "multipart/form-data; boundary=x"}), body)
+end
+
+test "fields and files of a form" do
+  body = "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--x\r\nContent-Disposition: form-data; name=\"f\"; filename=\"b.txt\"\r\nContent-Type: text/plain\r\n\r\nab\r\ncd\r\n--x--\r\n"
+  seen = [] of String
+  FormData.parse(posted(body)) { |part| seen << "#{part.name}|#{part.filename}|#{part.headers["Content-Type"]?}|#{part.body.gets_to_end}" }
+  assert_eq(["a|||1", "f|b.txt|text/plain|ab\r\ncd"], seen)
+end
+
+test "a cut form raises what Crystal raises" do
+  body = "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1"
+  raised(MultipartError) { FormData.parse(posted(body)) { |part| part.name } }
+end
+
+test "a request's body is read once" do
+  request = HTTPRequest.new("POST", "/", nil, "abc")
+  body = request.body || raise "no body"
+  assert_eq(3, body.read_remaining)
+  assert_eq("a", body.read_bytes(1))
+  assert_eq("bc", (request.body || raise "no body").gets_to_end)
+  assert(HTTPRequest.new("GET", "/").body.nil?)
+end

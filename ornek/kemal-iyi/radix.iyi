@@ -1,0 +1,237 @@
+# luislavena/radix 0.4'ün iyi karşılığı (MIT, LICENSE.radix). Bayt üstünde
+# yürür: ayraçların (`/`, `:`, `*`) hepsi ASCII. Çakışan yol tanımı bir
+# programlama hatasıdır, Crystal'deki exception'ların yerinde panic var.
+module radix
+
+pub NORMAL = 0
+pub NAMED  = 1
+pub GLOB   = 2
+
+SLASH = 47_u8
+COLON = 58_u8
+STAR  = 42_u8
+
+pub class Node(T)
+  getter key : String
+  getter kind : Int32 = 0
+  getter priority : Int32 = 0
+  property children : Array(Node(T))
+  property payload : T?
+
+  def initialize(@key : String, @payload : T? = nil)
+    @children = [] of Node(T)
+    measure
+  end
+
+  def key=(@key : String) : String
+    measure
+    @key
+  end
+
+  def named? : Bool
+    @kind == NAMED
+  end
+
+  def glob? : Bool
+    @kind == GLOB
+  end
+
+  # Önce düz metin, sonra `:ad`, sonra `*ad`; aynı türde uzun olan önce.
+  def order(other : Node(T)) : Int32
+    return @kind - other.kind unless @kind == other.kind
+    other.priority - @priority
+  end
+
+  def sort : Nil
+    @children.sort_in_place { |a, b| a.order(b) }
+  end
+
+  private def measure : Nil
+    @kind = NORMAL
+    @priority = 0
+    while @priority < @key.bytesize
+      byte = @key.byte_at(@priority)
+      if byte == STAR || byte == COLON
+        @kind = byte == STAR ? GLOB : NAMED
+        return
+      end
+      @priority += 1
+    end
+  end
+end
+
+pub class Result(T)
+  getter params : Hash(String, String) = {} of String => String
+  property payload : T? = nil
+
+  def initialize
+  end
+
+  def found? : Bool
+    !@payload.nil?
+  end
+end
+
+pub class Tree(T)
+  getter root : Node(T)
+  @empty : Bool = true
+
+  def initialize
+    @root = Node(T).new("")
+  end
+
+  # Kök, ilk yol eklenene kadar yer tutucudur.
+  def empty? : Bool
+    @empty
+  end
+
+  def add(path : String, payload : T) : Nil
+    if @empty
+      @root = Node(T).new(path, payload)
+      @empty = false
+    else
+      add(path, payload, @root)
+    end
+  end
+
+  private def add(path : String, payload : T, node : Node(T)) : Nil
+    key = node.key
+    at = 0
+    while at < path.bytesize && at < key.bytesize && path.byte_at(at) == key.byte_at(at)
+      at += 1
+    end
+
+    if at == 0 || (at < path.bytesize && at >= key.bytesize)
+      rest = tail(path, at)
+      node.children.each do |child|
+        if byte(child.key, 0) == COLON && byte(rest, 0) == COLON
+          raise "Tried to place key '#{rest}' at same level as '#{child.key}'" unless same_key?(rest, child.key)
+        else
+          next unless byte(child.key, 0) == byte(rest, 0)
+        end
+        add(rest, payload, child)
+        node.sort
+        return
+      end
+      node.children << Node(T).new(rest, payload)
+      node.sort
+    elsif at == path.bytesize && at == key.bytesize
+      raise "Duplicate trail found '#{path}'" unless node.payload.nil?
+      node.payload = payload
+    else
+      split = Node(T).new(tail(key, at), node.payload)
+      split.children = node.children
+      node.key = path[0, at]
+      node.children = [split]
+      if at < path.bytesize
+        node.children << Node(T).new(tail(path, at), payload)
+        node.payload = nil
+      else
+        node.payload = payload
+      end
+      node.sort
+    end
+  end
+
+  def find(path : String) : Result(T)
+    result = Result(T).new
+    if path == @root.key && !@root.payload.nil?
+      result.payload = @root.payload
+    else
+      find(path, result, @root)
+    end
+    result
+  end
+
+  private def find(path : String, result : Result(T), node : Node(T)) : Nil
+    key = node.key
+    k = 0
+    p = 0
+    while k < key.bytesize && p < path.bytesize
+      byte = key.byte_at(k)
+      if byte == STAR
+        result.params[tail(key, k + 1)] = tail(path, p)
+        result.payload = node.payload
+        return
+      elsif byte == COLON
+        key_end = segment_end(key, k)
+        path_end = segment_end(path, p)
+        result.params[key[k + 1, key_end - k - 1]] = path[p, path_end - p]
+        k = key_end
+        p = path_end
+      elsif byte == path.byte_at(p)
+        k += 1
+        p += 1
+      else
+        return
+      end
+    end
+
+    if p == path.bytesize && k == key.bytesize && !node.payload.nil?
+      result.payload = node.payload
+      return
+    end
+
+    if p < path.bytesize
+      # Yolun sonundaki tek `/` hoş görülür.
+      if key.bytesize > 0 && p + 1 == path.bytesize && path.byte_at(p) == SLASH
+        result.payload = node.payload
+        return
+      end
+      rest = tail(path, p)
+      node.children.each do |child|
+        next unless child.glob? || child.named? || shared_key?(rest, child.key)
+        find(rest, result, child)
+        return if result.found?
+      end
+    elsif k < key.bytesize
+      if k + 1 == key.bytesize && key.byte_at(k) == SLASH
+        result.payload = node.payload
+        return
+      end
+      k += 1 if key.byte_at(k) == SLASH && byte(key, k + 1) == STAR
+      if key.byte_at(k) == STAR
+        result.params[tail(key, k + 1)] = ""
+        result.payload = node.payload
+      end
+    end
+  end
+end
+
+def byte(text : String, at : Int32) : UInt8
+  at < text.bytesize ? text.byte_at(at) : 0_u8
+end
+
+def tail(text : String, from : Int32) : String
+  text[from, text.bytesize - from]
+end
+
+def segment_end(text : String, from : Int32) : Int32
+  while from < text.bytesize && text.byte_at(from) != SLASH
+    from += 1
+  end
+  from
+end
+
+def marker?(byte : UInt8) : Bool
+  byte == SLASH || byte == COLON || byte == STAR
+end
+
+def same_key?(path : String, key : String) : Bool
+  at = 0
+  while byte(path, at) != 0_u8 && byte(path, at) != SLASH && byte(key, at) != 0_u8 && byte(key, at) != SLASH
+    return false unless path.byte_at(at) == key.byte_at(at)
+    at += 1
+  end
+  byte(path, at) == SLASH || at >= path.bytesize
+end
+
+def shared_key?(path : String, key : String) : Bool
+  return false if byte(path, 0) != byte(key, 0) && marker?(byte(key, 0))
+  at = 0
+  while at < path.bytesize && !marker?(path.byte_at(at)) && at < key.bytesize && !marker?(key.byte_at(at))
+    return false unless path.byte_at(at) == key.byte_at(at)
+    at += 1
+  end
+  at >= key.bytesize || marker?(key.byte_at(at))
+end

@@ -1,0 +1,100 @@
+# Zincirden çıkan her hata burada sayfaya döner: 404, 405, özel durum
+# sayfaları ve 500. `raise "..."` de 500 olur; Crystal'de `rescue`, burada
+# bir `group` içinde koşup `Panicked` okumak.
+module core/exception_handler
+
+import std/log::{Log}
+import compat/http::{HTTPContext, HTTPHandler}
+import core/config::{config}
+import core/exception_page::{development_page, production_page}
+import core/exceptions::{BadRequest, CustomException, InvalidQueryRequest, MethodNotAllowed, PayloadTooLarge, RouteNotFound}
+
+pub class ExceptionHandler < HTTPHandler
+  INSTANCE = new
+
+  def initialize
+  end
+
+  def call(context : HTTPContext) : Error?
+    failure = guarded(context)
+    return nil unless failure
+    case failure
+    when RouteNotFound    then fixed(context, failure, 404)
+    when MethodNotAllowed
+      context.response.headers["Allow"] = failure.allowed_methods.join(", ") unless context.response.closed? || failure.allowed_methods.empty?
+      fixed(context, failure, 405)
+    when CustomException                 then page?(context, failure, context.response.status_code)
+    when PayloadTooLarge                 then fixed(context, failure, 413)
+    when InvalidQueryRequest, BadRequest then fixed(context, failure, 400)
+    else                                      unexpected(context, failure)
+    end
+    nil
+  end
+
+  private def guarded(context : HTTPContext) : Error?
+    failure = nil.as(Error?)
+    group do |g|
+      task = g.spawn(unit: :same) { call_next(context) }
+      failure = task.value
+      0
+    end
+    failure
+  end
+
+  private def unexpected(context : HTTPContext, failure : Error) : Nil
+    Log.error(failure.message)
+    return if context.response.closed?
+    config.exception_handlers.each_value do |known|
+      next unless known.matches.call(failure)
+      write(context, failure, 500, known.page)
+      return
+    end
+    return if page?(context, failure, 500)
+    discard(context)
+    context.response.status_code = 500
+    context.response.content_type = "text/html"
+    unless config.show_exceptions?
+      context.response.print production_page
+      return
+    end
+    # İstekten gelen metin sayfaya kaçışsız sızsa bile koşamasın.
+    context.response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+    context.response.headers["X-Content-Type-Options"] = "nosniff"
+    context.response.print development_page(context, failure)
+  end
+
+  # `error KOD`un sayfası, varsa.
+  private def page?(context : HTTPContext, failure : Error, status : Int32) : Bool
+    handler = config.error_handlers[status]?
+    return false if handler.nil? || context.response.closed?
+    write(context, failure, status, handler)
+    true
+  end
+
+  # Sayfa durum kodunu ve başlıkları değiştirebilir, o yüzden son sözü o söyler.
+  private def write(context : HTTPContext, failure : Error, status : Int32, page : Proc(HTTPContext, Error, String)) : Nil
+    headers = context.response.headers
+    # 416'da `Content-Range` gövdeyi değil kaynağın boyunu söyler, kalır.
+    range = status == 416 ? headers["Content-Range"]? : nil
+    discard(context)
+    headers["Content-Range"] = range if range
+    context.response.content_type = "text/html" unless headers.has_key?("Content-Type")
+    context.response.status_code = status
+    context.response.print page.call(context, failure)
+    headers.delete("Content-Range") unless context.response.status_code == status
+  end
+
+  private def fixed(context : HTTPContext, failure : Error, status : Int32) : Nil
+    return if page?(context, failure, status) || context.response.closed?
+    discard(context)
+    context.response.content_type = "text/plain"
+    context.response.status_code = status
+    context.response.print failure.message
+  end
+
+  # Yazılmış gövde ve onu anlatan başlıklar.
+  private def discard(context : HTTPContext) : Nil
+    context.response.clear_body
+    ["Content-Length", "Content-Disposition", "Content-Range", "Content-Encoding"].each { |name| context.response.headers.delete(name) }
+  end
+end

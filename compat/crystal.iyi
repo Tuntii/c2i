@@ -1,0 +1,661 @@
+@[Unsafe("`CustomIO`, iyi'nin işaretçiyle yazan `IyiIO`sunu `Bytes`a çevirir")]
+# Crystal'de olup iyi'nin kütüphanesinde olmayan metotlar, aynı adla.
+# `convert` bunu çıktıya kopyalar ve her modüle import eder.
+module compat/crystal
+
+import std/traits
+import std/text
+import std/path::{Path}
+import std/io::{Memory}
+import std/tuple
+import std/time::{Time, Span}
+import std/file::{File, FileIO, IOError}
+import std/regex::{Regex}
+import std/option_parser::{OptionParser}
+pub import std/slice
+import std/slice::{Slice, Bytes}
+
+pub trait Chained
+  # `not_nil!`: `!` iyi'de adın parçası olamaz.
+  def not_nil : self
+    self
+  end
+
+  # Sınıflarda `==` ezilmediyse aynı nesneyi sorar.
+  def same?(other) : Bool
+    self == other
+  end
+
+  def itself : self
+    self
+  end
+
+  def tap(&) : self
+    yield self
+    self
+  end
+
+  def try(&)
+    yield self
+  end
+
+  def to_s(io : IO) : Nil
+    io << to_s
+  end
+
+  def inspect(io : IO) : Nil
+    io << inspect
+  end
+end
+
+pub trait Absent
+  def as_time : Nil
+    nil
+  end
+
+  def not_nil : NoReturn
+    raise "Nil assertion failed"
+  end
+
+  def try(&) : Nil
+    nil
+  end
+
+  def presence : String?
+    nil
+  end
+end
+
+impl Chained for Object
+end
+
+impl Absent for Nil
+end
+
+pub trait Counting
+  def upto(last : Int32, & : Int32 -> _) : Nil
+    (self..last).each { |i| yield i }
+  end
+
+  def downto(last : Int32, & : Int32 -> _) : Nil
+    i = self
+    while i >= last
+      yield i
+      i -= 1
+    end
+  end
+end
+
+impl Counting for Int32
+end
+
+pub trait Lasting
+  # `File::Info#modification_time` iyi'de saniyedir, Crystal'de `Time`.
+  def as_time : Time
+    Time.unix(to_i64)
+  end
+
+  {% for unit in %w[days hours minutes seconds milliseconds] %}
+    def {{ unit.id }} : Span
+      Time::Span.{{ unit.id }}(to_i64)
+    end
+
+    # `1.second`
+    def {{ unit.gsub(/s$/, "").id }} : Span
+      {{ unit.id }}
+    end
+  {% end %}
+
+  def to_s(base : Int32, upcase : Bool) : String
+    upcase ? to_s(base).upcase : to_s(base)
+  end
+end
+
+impl Lasting for Int32
+end
+
+impl Lasting for Int64
+end
+
+impl Lasting for UInt8
+end
+
+# `URI.decode`: bozuk `%zz` Crystal'de olduğu gibi kalır, iyi'ninki panic eder.
+pub class Escapes
+  def self.decode(text : String, plus_to_space : Bool = false) : String
+    return text unless text.includes?("%") || plus_to_space
+    given = text.bytes
+    made = [] of UInt8
+    at = 0
+    while at < given.size
+      high = given[at] == 37_u8 && at + 2 < given.size ? hex(given[at + 1]) : nil
+      low = high ? hex(given[at + 2]) : nil
+      if high && low
+        made << (high * 16 + low).to_u8
+        at += 3
+      else
+        made << (plus_to_space && given[at] == 43_u8 ? 32_u8 : given[at])
+        at += 1
+      end
+    end
+    String.new(made)
+  end
+
+  def self.decode_www_form(text : String, plus_to_space : Bool = true) : String
+    decode(text, plus_to_space)
+  end
+
+  private def self.hex(byte : UInt8) : Int32?
+    byte.to_i32.chr.to_i?(16)
+  end
+end
+
+pub trait CrystalFile
+  def size : Int64
+    File.size(path)
+  end
+end
+
+impl CrystalFile for FileIO
+end
+
+pub trait CrystalPath
+  # `yol.join("")`: sonuna `/` koyar.
+  def slashed : Path
+    return self if ends_with_separator?
+    posix? ? Path.posix("#{self}/") : Path.windows("#{self}\\")
+  end
+end
+
+impl CrystalPath for Path
+end
+
+pub trait Timely
+  def as_time : Time
+    self
+  end
+end
+
+impl Timely for Time
+end
+
+pub trait Signed
+  def negative? : Bool
+    total_nanoseconds < 0
+  end
+end
+
+impl Signed for Span
+end
+
+# `Time.measure`
+pub class Timing
+  def self.measure(&) : Span
+    from = Time.monotonic
+    yield
+    Time.monotonic - from
+  end
+end
+
+# `Mutex.new` ve `synchronize`. iyi'nin `Mutex(T)`si değeri içinde tutar.
+# shortcut: fiber'lar arasında kilittir; iş parçacıkları paylaşacaksa `Mutex(T)`.
+pub class Lock
+  @gate : Channel(Bool) = Channel(Bool).new(1)
+
+  def lock : Nil
+    @gate.send(true)
+  end
+
+  def unlock : Nil
+    @gate.receive
+  end
+
+  def synchronize(&)
+    lock
+    defer unlock
+    yield
+  end
+end
+
+pub trait CrystalText
+  def includes?(char : Char) : Bool
+    includes?(char.to_s)
+  end
+
+  def lchop(prefix : String) : String
+    starts_with?(prefix) ? self[prefix.bytesize, bytesize - prefix.bytesize] : self
+  end
+
+  def rchop : String
+    last = bytesize - 1
+    # Çok baytlı harfin başına kadar.
+    while last > 0 && byte_at(last) & 0xC0_u8 == 0x80_u8
+      last -= 1
+    end
+    empty? ? self : self[0, last]
+  end
+
+  def rchop(suffix : Char) : String
+    rchop(suffix.to_s)
+  end
+
+  def rchop(suffix : String) : String
+    ends_with?(suffix) ? self[0, bytesize - suffix.bytesize] : self
+  end
+
+  def compare(other : String, case_insensitive : Bool = false) : Int32
+    mine = case_insensitive ? downcase : self
+    theirs = case_insensitive ? other.downcase : other
+    mine == theirs ? 0 : mine < theirs ? -1 : 1
+  end
+
+  # `to_i { 0 }`: sayı değilse bloğun verdiği.
+  def to_i(& : -> T) : Int32 | T forall T
+    found = to_i?
+    found.nil? ? yield : found
+  end
+
+  # `match!`: uymazsa durur.
+  def must_match(pattern : Regex) : Std::Regex::Regex::MatchData
+    pattern.match(self) || raise "Match not found"
+  end
+
+  def byte_index(pattern : Regex, offset : Int32 = 0) : Int32?
+    found = pattern.match(self, offset)
+    found ? found.byte_begin : nil
+  end
+
+  def to_slice : Bytes
+    Slice(UInt8).of(self)
+  end
+
+  def each_char : Array(Char)
+    all = [] of Char
+    each_char { |char| all << char }
+    all
+  end
+
+  def split(separator : Char, & : String -> _) : Nil
+    split(separator).each { |part| yield part }
+  end
+
+  # `whitespace: false`: kenarda boşluk da sayıyı bozar.
+  def to_i?(whitespace : Bool) : Int32?
+    whitespace || strip == self ? to_i? : nil
+  end
+
+  def byte_index(char : Char, offset : Int32 = 0) : Int32?
+    byte_index(char.to_s, offset)
+  end
+
+  # `metin[2..]`; iyi'nin bütün dilimleri gibi bayt sayar.
+  def [](range : Range(Int32, Nil)) : String
+    from = range.begin < 0 ? bytesize + range.begin : range.begin
+    self[from, bytesize - from]
+  end
+
+  def gsub(search : String, replacement : Char) : String
+    gsub(search, replacement.to_s)
+  end
+
+  # `byte_slice`: o ad iyi'de özel ve sınırı denetlemez.
+  def byte_part(from : Int32, count : Int32) : String
+    from += bytesize if from < 0
+    raise "Index out of bounds" if from < 0 || from > bytesize || count < 0
+    self[from, count > bytesize - from ? bytesize - from : count]
+  end
+
+  def byte_part(from : Int32) : String
+    byte_part(from, bytesize)
+  end
+
+  def each_line(chomp : Bool, & : String -> _) : Nil
+    each_line { |line| yield line }
+  end
+end
+
+impl CrystalText for String
+end
+
+pub trait TupleChecks
+  def any?(&) : Bool
+    each { |one| return true if yield one }
+    false
+  end
+
+  def all?(&) : Bool
+    each { |one| return false unless yield one }
+    true
+  end
+
+  def max
+    best = self[0]
+    each { |one| best = one if one > best }
+    best
+  end
+
+  def min
+    best = self[0]
+    each { |one| best = one if one < best }
+    best
+  end
+
+  def includes?(wanted) : Bool
+    each { |one| return true if one == wanted }
+    false
+  end
+end
+
+impl TupleChecks for Tuple
+end
+
+pub trait SetChanges
+  type Elem
+
+  # nil: zaten vardı.
+  def add?(value : Elem) : self?
+    add(value) ? self : nil
+  end
+
+  def clear : self
+    to_a.each { |one| delete(one) }
+    self
+  end
+end
+
+impl SetChanges for Set(T) forall T
+  type Elem = T
+end
+
+pub trait Patterns
+  # Metnin bir yeri uyuyor mu; iyi'nin `match?`i bütününü ister.
+  def matches?(text : String) : Bool
+    self === text
+  end
+end
+
+impl Patterns for Regex
+end
+
+pub trait CharText
+  def +(text : String) : String
+    to_s + text
+  end
+end
+
+impl CharText for Char
+end
+
+pub trait RangeChecks
+  def includes?(value) : Bool
+    value >= self.begin && (exclusive? ? value < self.end : value <= self.end)
+  end
+end
+
+impl RangeChecks for Range(B, E) forall B, E
+end
+
+pub trait EnumOrder
+  def <=>(other : Enum) : Int32
+    value < other.value ? -1 : value > other.value ? 1 : 0
+  end
+end
+
+impl EnumOrder for Enum
+end
+
+pub trait ArrayText
+  type Elem
+
+  def join(separator : String | Char, & : Elem -> _) : String
+    text_of { |io| join(io, separator) { |one| io << (yield one) } }
+  end
+
+  def join(io : IO, separator : String | Char = "") : Nil
+    join(io, separator) { |one| one.to_s(io) }
+  end
+
+  def join(io : IO, separator : String | Char = "", & : Elem -> _) : Nil
+    each_with_index do |one, i|
+      io << separator if i > 0
+      yield one
+    end
+  end
+end
+
+impl ArrayText for Array(T) forall T
+  type Elem = T
+
+  def replace(other : Array(T)) : self
+    kept = other.dup
+    clear
+    concat(kept)
+    self
+  end
+end
+
+# Crystal'in `Char::Reader`ı: konum bayttır, harf UTF-8'den çözülür.
+pub class CharReader
+  getter string : String
+  getter pos : Int32
+  getter current_char : Char
+  getter current_char_width : Int32
+
+  def initialize(@string : String, @pos : Int32 = 0)
+    @current_char = '\0'
+    @current_char_width = 0
+    read
+  end
+
+  def has_next? : Bool
+    @pos < @string.bytesize
+  end
+
+  def next_char : Char
+    @pos += @current_char_width
+    read
+  end
+
+  def peek_next_char : Char
+    CharReader.new(@string, @pos + @current_char_width).current_char
+  end
+
+  def pos=(@pos : Int32) : Int32
+    read
+    @pos
+  end
+
+  private def read : Char
+    @current_char, @current_char_width = decode
+    @current_char
+  end
+
+  # Bozuk bayt, Crystal'de olduğu gibi U+FFFD ve bir bayttır.
+  private def decode : Tuple(Char, Int32)
+    left = @string.bytesize - @pos
+    return {'\0', 0} if left <= 0
+    first = @string.byte_at(@pos).to_i
+    return {first.unsafe_chr, 1} if first < 0x80
+    width = first >= 0xF0 ? 4 : first >= 0xE0 ? 3 : first >= 0xC2 ? 2 : 0
+    return {'\uFFFD', 1} if width == 0 || width > left
+    point = first & (0x7F >> width)
+    (1...width).each do |i|
+      byte = @string.byte_at(@pos + i).to_i
+      return {'\uFFFD', 1} unless byte & 0xC0 == 0x80
+      point = (point << 6) | (byte & 0x3F)
+    end
+    {point.unsafe_chr, width}
+  end
+end
+
+# `Atomic(T)`, T bir nesneyken.
+# shortcut: kilitsiz, tek iş parçacığında doğru; birden çok iş parçacığı paylaşacaksa `Mutex`.
+pub class AtomicRef(T)
+  @value : T
+
+  def initialize(@value : T)
+  end
+
+  def get : T
+    @value
+  end
+
+  def set(value : T) : T
+    @value = value
+  end
+
+  def swap(value : T) : T
+    old = @value
+    @value = value
+    old
+  end
+end
+
+# Crystal'in türü kendini bir `IO`'ya yazar, iyi'ninki metin döndürür.
+pub def text_of(size : Int32 = 64, & : IO -> _) : String
+  io = Memory.new
+  yield io
+  io.to_s
+end
+
+pub trait CrystalReading
+  # `slice`a okur, okunan baytı döndürür; 0 sondur.
+  def read(slice : Bytes) : Int32
+    text = read_bytes(slice.size)
+    slice.to_unsafe.copy_from(text.to_unsafe, text.bytesize)
+    text.bytesize
+  end
+
+  def gets_to_end : String
+    read_all
+  end
+
+  def skip(count : Int32 | Int64) : Nil
+    left = count.to_i64
+    while left > 0
+      got = read_bytes(left > 4096 ? 4096 : left.to_i32).bytesize
+      raise "End of file reached" if got == 0
+      left -= got
+    end
+  end
+
+  # Tamponda bekleyen baytlar; nil: bilinmiyor.
+  def peek : Bytes?
+    nil
+  end
+end
+
+impl CrystalReading for IyiIO
+end
+
+# `IO.copy(kaynak, hedef, sınır)`: iyi'ninki sınırı `Int32` ister.
+pub class CrystalIO
+  # `to`: `<<` alan her şey, HTTP cevabı da.
+  def self.copy(from : IyiIO, to : T, limit : Int32 | Int64 = 9223372036854775807_i64) : Int64 forall T
+    total = 0_i64
+    while total < limit
+      left = limit.to_i64 - total
+      chunk = from.read_bytes(left > 4096 ? 4096 : left.to_i32)
+      break if chunk.empty?
+      to << chunk
+      total += chunk.bytesize
+    end
+    total
+  end
+end
+
+# `OptionParser.parse(args) { |parser| ... }`
+pub class Options
+  def self.parse(args : Array(String) = Program.args, & : OptionParser -> _) : OptionParser
+    parser = OptionParser.new
+    yield parser
+    parser.parse(args)
+    parser
+  end
+end
+
+# `sleep`: Crystal'de sayı saniyedir, iyi'de milisaniye.
+pub def nap(time : Span) : Nil
+  sleep(time.total_milliseconds.ceil.to_i32)
+end
+
+pub def nap(seconds : Int32 | Float64) : Nil
+  sleep((seconds * 1000).to_i32)
+end
+
+pub def abort(message : String, status : Int32 = 1) : NoReturn
+  STDERR.puts message
+  exit(status)
+end
+
+# `File.open` ve `File.tempfile`: açık dosya döner, `path`i vardır.
+pub class Files
+  def self.open(path : String, mode : String = "r") : FileIO
+    made = File.open?(path, mode)
+    raise made.message if made.is_a?(IOError)
+    made
+  end
+
+  def self.open(path : String, mode : String = "r", & : FileIO -> T) : T forall T
+    file = open(path, mode)
+    defer file.close
+    yield file
+  end
+
+  def self.tempname(prefix : String = "", suffix : String = "") : String
+    path = File.tempfile(prefix, suffix)
+    File.delete(path)
+    path
+  end
+
+  def self.tempfile(prefix : String = "", suffix : String = "") : FileIO
+    open(File.tempfile(prefix, suffix), "w+")
+  end
+end
+
+# `class X < IO`: Crystal'in `IO`'sunun alanı yoktur, iyi'ninki bir dosya ister.
+pub class CustomIO < IyiIO
+  def initialize
+    super(-1_i64, 1)
+  end
+
+  # iyi işaretçi ve boy ile yazar, Crystal'in alt sınıfı `Bytes` bekler.
+  def write(bytes : Pointer(UInt8), count : Int32) : Nil
+    write(Slice(UInt8).new(bytes, count))
+  end
+
+  def write(text : String) : Nil
+    write(text.to_unsafe, text.bytesize)
+  end
+
+  def write(slice : Bytes) : Nil
+  end
+
+  # Alt sınıf `read(slice)`ı yazar, okumanın kalanı ondan geçer.
+  def read(slice : Bytes) : Int32
+    0
+  end
+
+  def read_bytes(count : Int32) : String
+    buffer = Slice(UInt8).new(count)
+    String.new(buffer[0, read(buffer)])
+  end
+
+  def read_byte : UInt8?
+    one = Slice(UInt8).new(1)
+    read(one) == 0 ? nil : one[0]
+  end
+
+  def read_all : String
+    text = String::Builder.new
+    until (chunk = read_bytes(4096)).empty?
+      text << chunk
+    end
+    text.to_s
+  end
+
+  # Crystal'in `IO`'sundaki gibi.
+  def check_open : Nil
+    raise "Closed stream" if closed?
+  end
+end

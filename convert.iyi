@@ -1,0 +1,507 @@
+# `convert`: iyi 0.22'nin `migrate`'i ad alanlarını, import'ları ve döngüleri
+# yazar (Crystal'in kütüphanesine karşı); burası çıkanı iyi'nin kütüphanesine
+# çevirir ve kalanı derleyiciye sorar.
+module convert
+
+import std/text
+import std/regex::{Regex}
+import std/file::{File}
+import std/dir::{Dir}
+import std/process::{Process, ProcessResult}
+import mask::{mask}
+import rules::{Rules}
+import check::{Report, scan_text}
+import exceptions::{exceptions}
+import packages::{Names, spaces}
+import mend::{mend, with_import}
+import shapes::{shapes}
+import std/yaml::{YAML}
+
+pub struct Converted
+  getter modules : Array(String)
+  getter sidecars : Array(String)
+  getter report : Report
+  getter edits : Int32
+
+  def initialize(@modules : Array(String), @sidecars : Array(String), @report : Report, @edits : Int32)
+  end
+end
+
+pub struct Refusal
+  getter file : String
+  getter text : String
+
+  def initialize(@file : String, @text : String)
+  end
+end
+
+REQUIRE  = Regex.new("^\\s*require\\s+\"([^\"]+)\"")
+SHARDS   = Regex.new("^import crystal_shards\\s*$")
+CONSTANT = Regex.new("(^|[^A-Za-z0-9_:@])((?:[A-Z][A-Za-z0-9_]*)(?:::[A-Z][A-Za-z0-9_]*)*)")
+WORD     = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_!?"
+
+CARRIER  = Regex.new("^\\s*(?:pub\\s+)?module\\s+([A-Z][A-Za-z0-9_]*)\\s*$")
+MIXIN    = Regex.new("^\\s*include\\s+([A-Z][A-Za-z0-9_:]*)\\s*$")
+CLASS    = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?class\\s+[A-Z][A-Za-z0-9_]*\\s*$")
+DECLARED = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(?:class|struct|module|enum|alias|record|trait)\\s+([A-Z][A-Za-z0-9_]*)(\\s|<|,|\\(|$)")
+ASKING   = Regex.new("^(\\s*)(getter|property)\\?\\s+([a-z_][a-z0-9_]*)\\s*(?::\\s*([^=]+?))?\\s*(=.*)?$")
+
+LAZY     = Regex.new("^(\\s*)(?:private\\s+)?getter\\s+([a-z_][a-z0-9_]*)\\s*:\\s*([^={]+?)\\s*(?:\\{\\s*(.+?)\\s*\\}|\\bdo)\\s*$")
+WRAPPED  = Regex.new("^(\\s*)(?:protected\\s+)?getter\\((.+)\\)(\\s*(?:\\{.*\\}|do))\\s*$")
+HANDLER  = Regex.new("^\\s*(?:include\\s+|(?:private\\s+|pub\\s+)?(?:abstract\\s+)?class\\s+[A-Za-z0-9_:]+\\s*<\\s*)[A-Za-z0-9_:]*Handler\\s*$")
+CALL     = Regex.new("^(\\s*def call\\()([a-z_][a-z0-9_]*)(?:\\s*:\\s*[A-Za-z0-9_:]*Context)?\\)(?:\\s*:\\s*Nil)?\\s*$")
+NEXT     = Regex.new("(^|[^A-Za-z0-9_.])call_next(?:\\(([a-z_][a-z0-9_]*)\\)|\\s+([a-z_][a-z0-9_]*))(!)?")
+
+# Birinci aşama. Dönen metin hata cümlesidir.
+pub def migrate(iyi22 : String, source : String, into : String, annotate : Bool) : String?
+  args = ["migrate", source, "--out", into]
+  args << "--annotate" if annotate
+  result = Process.run(iyi22, args)
+  return "#{iyi22} çalıştırılamadı: #{result.message}" unless result.is_a?(ProcessResult)
+  return nil if result.success?
+  said = (result.stderr + result.stdout).strip
+  said.empty? ? "migrate #{result.exit_code} ile bitti (#{result.signal}: 9 ise bellek yetmedi, --no-annotate dene)" : said
+end
+
+# İkinci aşama, `into` içinde yerinde.
+pub def convert(into : String, rules : Rules, packages : Array(Names) = [] of Names) : Converted
+  modules = [] of String
+  sidecars = [] of String
+  report = Report.new
+  edits = 0
+  root = into.gsub("\\", "/")
+  version = version_of(into)
+  Dir.glob("#{root}/**/*.{iyi,cr}").sorted.each do |found|
+    path = found.gsub("\\", "/")
+    name = path.starts_with?("#{root}/") ? path[root.size + 1..-1] : path
+    next if name.starts_with?("lib/") || name.starts_with?(".paket/")
+    if name.ends_with?(".cr")
+      sidecars << name
+      next
+    end
+    if name == "crystal_shards.iyi"
+      File.delete(path)
+      next
+    end
+    text = File.read?(path)
+    next unless text.is_a?(String)
+    text = shapes(text, version)
+    if rules.throws?
+      made = exceptions(text)
+      text = made.text
+      edits += made.edits
+    end
+    written, count = rewrite(text, rules, packages)
+    edits += count
+    written = with_import(written, "compat/crystal")
+    code = mask(written)
+    ["attempt", "throw"].each do |name|
+      written = with_import(written, "compat/exceptions", name) if used?(code, name)
+    end
+    written = with_import(written, "compat/http", "json_text") if used?(code, "json_text")
+    File.write(path, written)
+    modules << name
+    report.files += 1
+    scan_text(name, written, rules, report, written: true)
+  end
+  Converted.new(modules, sidecars, report, edits)
+end
+
+# `throw x`, `|| throw`, `= attempt do`, `json_text(x)`
+pub def used?(code : String, name : String) : Bool
+  Regex.new("(^|[^A-Za-z0-9_.:@])#{name}[\\s(]") === code
+end
+
+DECIDED = Regex.new("^(\\s*)\\{%\\s*(if|unless)\\s+((?:true|false|!|&&|\\|\\||\\s)+?)\\s*%\\}$")
+
+# Kurallar `{% if %}`in koşulunu bir değere indirdiyse seçilen dal kalır, öbürü gider:
+# makro içindeki koda derleyicinin cevabı satırıyla gelmez, onarılamaz.
+pub def decided(text : String) : String
+  lines = text.split("\n")
+  at = 0
+  while at < lines.size
+    found = DECIDED.match(lines[at])
+    unless found
+      at += 1
+      next
+    end
+    pad = found[1]
+    ends = at + 1
+    split = -1
+    plain = true
+    while ends < lines.size && lines[ends] != "#{pad}{% end %}"
+      split = ends if lines[ends] == "#{pad}{% else %}"
+      plain = false if lines[ends].starts_with?("#{pad}{% elsif")
+      ends += 1
+    end
+    if ends >= lines.size || !plain
+      at += 1
+      next
+    end
+    value = holds?(found[3]) == (found[2] == "if")
+    stop = split < 0 ? ends : split
+    kept = value ? lines[at + 1...stop] : split < 0 ? [] of String : lines[split + 1...ends]
+    # Dalın girintisi `{% if %}`inkine iner; daha sığ satır (metin gövdesi) yerinde kalır.
+    kept = kept.map { |line| line.starts_with?("#{pad}  ") ? line[2..-1] : line }
+    lines = lines[0...at] + kept + lines[ends + 1..-1]
+  end
+  lines.join("\n")
+end
+
+LOOP = Regex.new("^(\\s*)\\{%\\s*for\\s+([a-z_]+)\\s+in\\s+(?:%w\\[([^\\]]*)\\]|\\[((?:\\s*[:\"][A-Za-z0-9_]+\"?\\s*,?)+)\\])\\s*%\\}$")
+
+# Sabit listenin üstünde dönen `{% for %}` açılır; gövdesinde yalnız `{{ x }}` ve `{{ x.id }}`
+# varsa. iyi'de makro `.{{ x.id }}` yazamaz.
+pub def unrolled(text : String) : String
+  lines = text.split("\n")
+  at = 0
+  while at < lines.size
+    found = LOOP.match(lines[at])
+    at += 1
+    next unless found
+    pad = found[1]
+    name = found[2]
+    ends = at
+    while ends < lines.size && lines[ends] != "#{pad}{% end %}"
+      ends += 1
+    end
+    next if ends >= lines.size
+    body = lines[at...ends]
+    bare = Regex.new("\\{\\{\\s*#{name}\\.id\\s*\\}\\}")
+    whole = Regex.new("\\{\\{\\s*#{name}\\s*\\}\\}")
+    # Değişkenin başka bir kullanımı varsa makro olduğu gibi kalır.
+    rest = body.map { |line| line.gsub(bare, "").gsub(whole, "") }
+    next if rest.any? { |line| line.includes?("{{") || line.includes?("{%") }
+    items = (list = found[3]?) ? list.split(" ").reject(&.empty?).map { |one| "\"#{one}\"" } : (found[4]? || "").split(",").map(&.strip).reject(&.empty?)
+    made = [] of String
+    items.each do |item|
+      made << "" unless made.empty?
+      plain = item.gsub("\"", "").gsub(":", "")
+      body.each do |line|
+        line = line[2..-1] if line.starts_with?("#{pad}  ")
+        made << line.gsub(bare, plain).gsub(whole, item)
+      end
+    end
+    lines = lines[0...at - 1] + made + lines[ends + 1..-1]
+    at = at - 1 + made.size
+  end
+  lines.join("\n")
+end
+
+def holds?(said : String) : Bool
+  said = said.gsub(" ", "").gsub("!true", "false").gsub("!false", "true")
+  said.split("||").any? { |one| !one.split("&&").includes?("false") }
+end
+
+pub def version_of(folder : String) : String
+  text = File.read?(File.join(folder, "shard.yml"))
+  doc = text.is_a?(String) ? YAML.parse?(text) : nil
+  node = doc ? doc["version"]? : nil
+  (node ? node.as_s? : nil) || "0.0.0"
+end
+
+# `HTTP::Headers{"a" => "b"}` -> `HTTP::Headers.of({"a" => "b"})`: iyi'de
+# süslü parantez yalnız Hash ve Array yazar.
+pub def braces(text : String) : String
+  opening = "HTTP::Headers{"
+  while start = mask(text).index(opening)
+    code = mask(text)
+    at = start + opening.size - 1
+    stop = at
+    depth = 0
+    while stop < code.size
+      depth += 1 if code[stop] == '{'
+      depth -= 1 if code[stop] == '}'
+      break if depth == 0
+      stop += 1
+    end
+    return text if stop >= code.size
+    text = text[0...at] + ".of(" + text[at..stop] + ")" + text[stop + 1..-1]
+  end
+  text
+end
+
+# Bir modülün metni: çağrı adları, otomatik kurallar, türler ve import'ları.
+pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Names) : Tuple(String, Int32)
+  known = rules.types.dup
+  packages.each do |package|
+    next if package.modules.any? { |name| text.includes?("module #{name}\n") }
+    package.types.each { |full, home| known[full] = home unless known.has_key?(full) }
+  end
+  functions = {} of String => String
+  packages.each do |package|
+    next if package.modules.any? { |name| text.includes?("module #{name}\n") }
+    package.calls.each { |full, home| functions[full] = home }
+  end
+  edits = 0
+  text = braces(text)
+  body = [] of String
+  imports = {} of String => Array(String)
+  code = mask(text).split("\n")
+  own = {} of String => Bool
+  code.each do |line|
+    if declared = DECLARED.match(line)
+      own[declared[1]] = true
+    end
+  end
+  flat = {} of String => Bool
+  code.each do |line|
+    if !line.starts_with?(" ") && (declared = DECLARED.match(line))
+      flat[declared[1]] = true
+    end
+  end
+  nested = spaces(text)
+  handlers = code.any? { |line| HANDLER === line }
+  # `module M` içindeki `include HTTP::Handler`: M'yi katan sınıf türer.
+  carriers = {} of String => String
+  text.split("\n").each_with_index do |line, index|
+    masked = code[index]
+    if SHARDS.match(line) || (REQUIRE.match(line) && masked.lstrip.starts_with?("require"))
+      edits += 1
+      next
+    end
+    if (mixed = MIXIN.match(masked)) && rules.bases.has_key?(mixed[1])
+      owner = body.size - 1
+      while owner >= 0 && (body[owner].blank? || body[owner].lstrip.starts_with?("#"))
+        owner -= 1
+      end
+      if owner >= 0 && CLASS.match(body[owner])
+        body[owner], _ = types(body[owner].rstrip + " < " + mixed[1], known, imports, own)
+        edits += 1
+        next
+      end
+      if owner >= 0 && (carrier = CARRIER.match(body[owner]))
+        carriers[carrier[1]] = mixed[1]
+        edits += 1
+        next
+      end
+    end
+    if (mixed = MIXIN.match(masked)) && carriers.has_key?(mixed[1])
+      owner = body.size - 1
+      if owner >= 0 && CLASS.match(body[owner])
+        body[owner], _ = types(body[owner].rstrip + " < " + carriers[mixed[1]], known, imports, own)
+      end
+    end
+    if asked = ASKING.match(line)
+      line = asking(asked[1], asked[2], asked[3], asked[4]?, asked[5]?)
+      edits += 1
+    end
+    if wrapped = WRAPPED.match(masked)
+      line = "#{wrapped[1]}getter #{line[wrapped.begin(2), wrapped[2].size]}#{line[wrapped.begin(3)..-1]}"
+      masked = mask(line)
+    end
+    if (lazy = LAZY.match(masked)) && !masked.includes?("%")
+      hidden = masked.lstrip.starts_with?("private ")
+      line = memo(lazy[1], lazy[2], lazy[3], lazy[4]? ? line[lazy.begin(4), lazy[4].size] : nil)
+      line = line.sub("#{lazy[1]}def ", "#{lazy[1]}private def ") if hidden
+      edits += 1
+    end
+    if handlers && (fixed = passes_errors(line, rules.throws?))
+      line = fixed
+      edits += 1
+    end
+    rules.calls.each do |from, to|
+      # Projenin kendi `def sort`u da adını değiştirir ki çağrılar onu bulsun.
+      [".", "def "].each do |before|
+        line, n = swap(line, "#{before}#{from}", "#{before}#{to}")
+        edits += n
+      end
+    end
+    rules.list.each do |_, rule|
+      next if rule.kind != "auto" || !(rule.match === mask(line))
+      line = replace(line, rule.match, rule.replace)
+      edits += 1
+    end
+    line, n = flattened(line, flat, nested)
+    edits += n
+    line, n = module_calls(line, functions, imports)
+    edits += n
+    line, n = absolute(line, known, imports)
+    edits += n
+    line, n = types(line, known, imports, own, nested)
+    edits += n
+    body << line
+  end
+  {unrolled(decided(with_imports(body, imports))), edits}
+end
+
+# `getter? x : Bool = false`: iyi'de `?` okuyucusu elle yazılır.
+def asking(indent : String, kind : String, name : String, type : String?, value : String?) : String
+  kept = type || "Bool"
+  text = "#{indent}@#{name} : #{kept}#{value ? " " + value : ""}\n\n#{indent}def #{name}? : #{kept}\n#{indent}  @#{name}\n#{indent}end"
+  text += "\n\n#{indent}def #{name}=(@#{name} : #{kept}) : #{kept}\n#{indent}end" if kind == "property"
+  text
+end
+
+# `getter x : T { ... }`: iyi'de ilk okunuşta hesaplanan okuyucu yoktur, blok
+# sessizce atılır. `do` ile gelen gövde, sondaki `end`iyle ayrı metot olur.
+def memo(indent : String, name : String, type : String, value : String?) : String
+  text = "#{indent}@#{name} : #{type.ends_with?("?") ? type : type.includes?("|") ? "#{type} | Nil" : "#{type}?"} = nil\n\n#{indent}def #{name} : #{type}\n"
+  text += "#{indent}  @#{name} ||= #{value || "make_#{name}"}\n#{indent}end"
+  text += "\n\n#{indent}private def make_#{name} : #{type}" unless value
+  text
+end
+
+# HTTP handler'ında hata dönüş değeridir: `call` onu bildirir, `call_next`
+# yukarı geçirir. `: Nil` yazmak da derlenir ama hatayı yutar.
+#
+# Exception'lar taklit ediliyorsa hata zaten `throw` ile çıkar: `call` bir şey döndürmez.
+def passes_errors(line : String, thrown : Bool = false) : String?
+  masked = mask(line)
+  if made = CALL.match(masked)
+    return "#{made[1]}#{made[2]} : HTTP::Server::Context) : #{thrown ? "Nil" : "Error?"}"
+  end
+  return nil if thrown
+  found = NEXT.match(masked)
+  return nil if !found || found[4]? || masked.lstrip.starts_with?("def ") || masked.includes?("return call_next")
+  given = found[2]? || found[3]? || ""
+  "#{line[0...found.begin]}#{found[1]}call_next(#{given})!#{line[found.end..-1]}"
+end
+
+# `from` yalnız kodda ve tam ad olarak geçtiği yerde değişir.
+def swap(line : String, from : String, to : String) : Tuple(String, Int32)
+  count = 0
+  at = 0
+  while found = mask(line).index(from, at)
+    after = line[found + from.size..-1]
+    if !after.empty? && WORD.includes?(after[0].to_s)
+      at = found + from.size
+      next
+    end
+    line = line[0...found] + to + after
+    at = found + to.size
+    count += 1
+  end
+  {line, count}
+end
+
+def replace(line : String, pattern : Regex, to : String) : String
+  at = 0
+  while found = pattern.match(mask(line), at)
+    # Kuralda `$1` ve `$2`: desenin grupları.
+    put = to.includes?("$") ? to.gsub("$1", found[1]? || "").gsub("$2", found[2]? || "") : to
+    line = line[0...found.begin] + put + line[found.end..-1]
+    at = found.begin + put.size
+    break if at >= line.bytesize
+  end
+  line
+end
+
+# `migrate` iç içe türleri modülün üstüne çıkarır ama `Backtrace::Frame`
+# yazılışını bırakır.
+def flattened(line : String, flat : Hash(String, Bool), nested : Hash(String, String)) : Tuple(String, Int32)
+  count = 0
+  at = 0
+  while found = CONSTANT.match(mask(line), at)
+    path = found[2]
+    start = found.begin(2)
+    at = start + path.size
+    first, _, rest = path.partition("::")
+    second = rest.partition("::")[0]
+    if flat.has_key?(first) && flat.has_key?(second) && !nested.has_key?("#{first}::#{second}")
+      line = line[0...start] + rest + line[start + path.size..-1]
+      at = start + rest.size
+      count += 1
+    end
+    break if at >= line.bytesize
+  end
+  {line, count}
+end
+
+# En uzun eşleşen ad kazanır: `HTTP::Server::Context`, sonra `HTTP::Server`.
+def types(line : String, all : Hash(String, String), imports : Hash(String, Array(String)), own : Hash(String, Bool), nested : Hash(String, String) = {} of String => String) : Tuple(String, Int32)
+  return {line, 0} if line.starts_with?("import ") || line.starts_with?("module ")
+  count = 0
+  at = 0
+  while found = CONSTANT.match(mask(line), at)
+    path = found[2]
+    start = found.begin(2)
+    at = start + path.size
+    known = path
+    while !all.has_key?(known) && known.includes?("::")
+      known = known.rpartition("::")[0]
+    end
+    # Projenin kendi `Log`'u kütüphaneninki değildir.
+    # `ExceptionPage::Styles` ise kendi `ExceptionPage`inde yoksa üst sınıfınındır.
+    ours = own.has_key?(path.partition("::")[0]) && (!known.includes?("::") || nested.has_key?(known))
+    target = ours ? nil : all[known]?
+    break if at >= line.bytesize && !target
+    next unless target
+    from, _, name = target.rpartition("::")
+    names = imports[from]? || [] of String
+    if own.has_key?(name)
+      name = "#{qualified(from)}::#{name}"
+    elsif !names.includes?(name)
+      names << name
+    end
+    imports[from] = names
+    if name != known
+      line = line[0...start] + name + line[start + known.size..-1]
+      at = start + name.size + (path.size - known.size)
+      count += 1
+    end
+    break if at >= line.bytesize
+  end
+  {line, count}
+end
+
+# `compat/web_http` -> `Compat::WebHttp`
+ABSOLUTE = Regex.new("(?:^|[^A-Za-z0-9_:)])(::([A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*))")
+
+# `::ExceptionPage`: projede aynı adda tür olsa da kütüphaneninki.
+def absolute(line : String, all : Hash(String, String), imports : Hash(String, Array(String))) : Tuple(String, Int32)
+  count = 0
+  while found = ABSOLUTE.match(mask(line))
+    return {line, count} unless target = all[found[2]]?
+    from, _, name = target.rpartition("::")
+    line = line[0...found.begin(1)] + "#{qualified(from)}::#{name}" + line[found.end(1)..-1]
+    imports[from] = imports[from]? || [] of String
+    count += 1
+  end
+  {line, count}
+end
+
+MODULE_CALL = Regex.new("([A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*\\.[a-z_][A-Za-z0-9_]*[?!]?)")
+
+# `Backtracer.parse(x)` -> `Modul::Yolu.parse(x)`: paketin işlevi artık bir modüldedir.
+def module_calls(line : String, functions : Hash(String, String), imports : Hash(String, Array(String))) : Tuple(String, Int32)
+  count = 0
+  at = 0
+  return {line, 0} if functions.empty?
+  while found = MODULE_CALL.match(mask(line), at)
+    start = found.begin(1)
+    at = start + found[1].size
+    if home = functions[found[1]]?
+      from, _, name = home.rpartition("::")
+      written = "#{qualified(from)}.#{name}"
+      line = line[0...start] + written + line[at..-1]
+      imports[from] = imports[from]? || [] of String
+      at = start + written.size
+      count += 1
+    end
+    break if at >= line.bytesize
+  end
+  {line, count}
+end
+
+pub def qualified(module_path : String) : String
+  module_path.split("/").map { |part| part.split("_").map(&.capitalize).join("") }.join("::")
+end
+
+def with_imports(body : Array(String), imports : Hash(String, Array(String))) : String
+  header = body.index { |line| line.starts_with?("module ") } || -1
+  lines = imports.keys.sorted.map { |from| imports[from].empty? ? "import #{from}" : "import #{from}::{#{imports[from].sorted.join(", ")}}" }
+  return body.join("\n") if lines.empty?
+  (body[0..header] + [""] + lines + body[header + 1..-1]).join("\n")
+end
+
+# Derleyicinin kesin düzeltmelerini uygular, sonra her modülün kalan ilk
+# hatasını verir.
+pub def ask(iyi : String, into : String, modules : Array(String), edits : Array(String)) : Array(Refusal)
+  refused = [] of Refusal
+  modules.each do |name|
+    problem = mend(iyi, into, name, edits)
+    refused << Refusal.new(name, problem) if problem
+  end
+  refused
+end

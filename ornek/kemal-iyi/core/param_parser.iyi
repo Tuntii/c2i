@@ -1,0 +1,231 @@
+# İsteğin parametreleri. Gövdeyi okuyan her şey hata döndürebilir: Crystal'de
+# `env.params.json` BadRequest yükseltir, burada `Hash | Error` döner ve rota
+# onu `next` ile verir.
+module core/param_parser
+
+import std/text
+import std/json::{JSON, Any}
+import std/uri::{URI}
+import std/http::{BodyReader, HTTPError, Multipart, Part}
+import std/file::{File}
+import std/io
+import compat/http::{HTTPParams, HTTPRequest}
+import core/config::{config}
+import core/utils::{unescape}
+import core/exceptions::{BadRequest, PayloadTooLarge}
+
+pub alias AllParamTypes = Nil | Bool | Int64 | Float64 | String | Array(Any) | Hash(String, Any)
+
+# Geçici dosyaya yazılmış yükleme; istek bitince silinir. Saklamak için
+# `path`i taşı, adı kendin seç: `filename` istemcinin dediğidir.
+pub class FileUpload
+  getter path : String
+  getter filename : String?
+  getter headers : Hash(String, String)
+  getter size : Int64
+
+  def initialize(@path : String, @filename : String?, @headers : Hash(String, String), @size : Int64)
+  end
+
+  def cleanup : Nil
+    File.delete(@path) if File.exists?(@path)
+  end
+end
+
+pub class ParamParser
+  URL_ENCODED_FORM = "application/x-www-form-urlencoded"
+  APPLICATION_JSON = "application/json"
+  MULTIPART_FORM   = "multipart/form-data"
+
+  @url : Hash(String, String)
+  @url_decoded : Bool = false
+  @query : HTTPParams? = nil
+  @body : HTTPParams? = nil
+  @json : Hash(String, AllParamTypes)? = nil
+  @raw_body : String? = nil
+  @files_parsed : Bool = false
+  @form_fields : HTTPParams? = nil
+  @files : Hash(String, FileUpload)? = nil
+  @all_files : Hash(String, Array(FileUpload))? = nil
+
+  def initialize(@request : HTTPRequest, @url : Hash(String, String) = {} of String => String)
+  end
+
+  def url : Hash(String, String)
+    unless @url_decoded
+      decoded = {} of String => String
+      @url.each { |name, value| decoded[name] = unescape(value) }
+      @url = decoded
+      @url_decoded = true
+    end
+    @url
+  end
+
+  def update_url_params(@url : Hash(String, String)) : Nil
+    @url_decoded = false
+  end
+
+  def query : HTTPParams
+    @query ||= @request.query_params
+  end
+
+  def raw_body : String | Error
+    return "" if @raw_body.nil? && media_type == MULTIPART_FORM
+    read_raw_body
+  end
+
+  def body : HTTPParams | Error
+    if known = @body
+      return known
+    end
+    made = case media_type
+           when URL_ENCODED_FORM then HTTPParams.parse(read_raw_body!)
+           when MULTIPART_FORM
+             parse_files!
+             @form_fields ||= HTTPParams.new
+           else HTTPParams.new
+           end
+    @body = made
+  end
+
+  def json : Hash(String, AllParamTypes) | Error
+    if known = @json
+      return known
+    end
+    made = {} of String => AllParamTypes
+    if json_body?
+      text = read_raw_body!
+      unless text.empty?
+        parsed = JSON.parse?(text)
+        return BadRequest.new("invalid JSON") unless parsed
+        case raw = parsed.raw
+        when Hash(String, Any) then raw.each { |key, value| made[key] = value.raw }
+        when Array(Any)        then made["_json"] = raw
+        end
+      end
+    end
+    @json = made
+  end
+
+  # Adı `[]` ile bitenler `all_files`tadır.
+  def files : Hash(String, FileUpload) | Error
+    parse_files!
+    files_by_name
+  end
+
+  def all_files : Hash(String, Array(FileUpload)) | Error
+    parse_files!
+    lists_by_name
+  end
+
+  def cleanup_temporary_files : Nil
+    if files = @files
+      files.each_value { |upload| upload.cleanup }
+    end
+    if lists = @all_files
+      lists.each_value { |uploads| uploads.each { |upload| upload.cleanup } }
+    end
+  end
+
+  # Tablolar ilk yüklemede kurulur: çoğu istek yalnız `url`i sorar.
+  private def files_by_name : Hash(String, FileUpload)
+    @files ||= {} of String => FileUpload
+  end
+
+  private def lists_by_name : Hash(String, Array(FileUpload))
+    @all_files ||= {} of String => Array(FileUpload)
+  end
+
+  private def media_type : String?
+    type = @request.headers["Content-Type"]?
+    type ? type.partition(";")[0].strip.downcase : nil
+  end
+
+  private def json_body? : Bool
+    type = media_type
+    return false unless type
+    type == APPLICATION_JSON || (type.starts_with?("application/") && type.ends_with?("+json"))
+  end
+
+  private def read_raw_body : String | Error
+    if known = @raw_body
+      return known
+    end
+    limit = config.max_request_body_size
+    check_content_length(limit)!
+    got = @request.read_body(limit.to_i64)
+    return PayloadTooLarge.new if got.is_a?(HTTPError) && got.status == 413
+    return got if got.is_a?(Error)
+    @raw_body = got
+  end
+
+  # Bildirilen boy sınırı aşıyorsa gövde hiç okunmaz.
+  private def check_content_length(limit : Int32) : PayloadTooLarge?
+    length = @request.headers["Content-Length"]?
+    declared = length ? length.to_i64? : nil
+    declared && declared > limit.to_i64 ? PayloadTooLarge.new : nil
+  end
+
+  private def parse_files : Error?
+    return nil if @files_parsed
+    limit = config.max_request_body_size
+    check_content_length(limit)!
+    boundary = Multipart.boundary(@request.headers["Content-Type"]? || "")
+    return BadRequest.new("could not find boundary in Content-Type") unless boundary
+    return BadRequest.new("body is empty") if @request.headers["Content-Length"]? == "0"
+    # shortcut: gövde belleğe alınır (max_request_body_size kadar); büyük
+    # yükleme gerekirse Multipart'ı doğrudan `raw.body_io`dan oku.
+    text = read_raw_body!
+    return BadRequest.new("body is empty") if text.empty?
+    parts = Multipart.new(BodyReader.text(text), boundary)
+    uploads = 0
+    while true
+      part = parts.next_part
+      break if part.nil?
+      return BadRequest.new(part.message) if part.is_a?(Error)
+      name = part.name || ""
+      if filename = part.filename
+        uploads += 1
+        return PayloadTooLarge.new("Too many file parts (max #{config.max_file_uploads})") if uploads > config.max_file_uploads
+        keep(name, spool(part, filename)!)
+      else
+        value = read_part(part, config.max_multipart_form_field_size)!
+        (@form_fields ||= HTTPParams.new).add(name, value)
+      end
+    end
+    @files_parsed = true
+    nil
+  end
+
+  private def read_part(part : Part, limit : Int32) : String | Error
+    text = ""
+    while true
+      piece = part.read(65536)
+      return BadRequest.new(piece.message) if piece.is_a?(Error)
+      return text if piece.empty?
+      text += piece
+      return PayloadTooLarge.new if text.bytesize > limit
+    end
+  end
+
+  private def spool(part : Part, filename : String) : FileUpload | Error
+    text = read_part(part, config.max_request_body_size)!
+    path = File.tempfile("kemal")
+    failed = File.write?(path, text)
+    return failed if failed.is_a?(Error)
+    FileUpload.new(path, filename, part.headers, text.bytesize.to_i64)
+  end
+
+  private def keep(name : String, upload : FileUpload) : Nil
+    if name.ends_with?("[]")
+      lists = lists_by_name
+      list = lists[name]? || [] of FileUpload
+      list << upload
+      lists[name] = list
+    else
+      files = files_by_name
+      files[name].cleanup if files.has_key?(name)
+      files[name] = upload
+    end
+  end
+end

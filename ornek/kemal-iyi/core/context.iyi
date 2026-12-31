@@ -1,0 +1,138 @@
+# Kemal'in `HTTP::Server::Context`e ekledikleri. Crystal türü yeniden açar;
+# burada metotlar trait'te, durum `attachment`ta.
+module core/context
+
+import std/json
+import std/uri::{URI}
+import compat/http::{HTTPAttachment, HTTPContext, HTTPRequest, HTTPServerResponse, json_text}
+import radix::{Result}
+import core/param_parser::{ParamParser}
+import core/route::{Route}
+import core/route_table::{RouteTable}
+
+# `env.set`e verilecek kendi türün için: `impl Storable for Türüm`, boş gövde.
+# Kemal'de `add_context_storage_type(Türüm)`.
+pub trait Storable
+end
+
+pub alias StoreTypes = Nil | String | Int32 | Int64 | Float64 | Bool | Storable
+
+pub class State < HTTPAttachment
+  @store : Hash(String, StoreTypes)? = nil
+  property params : ParamParser? = nil
+  property route : Result(Route)? = nil
+
+  def initialize
+  end
+
+  def store : Hash(String, StoreTypes)
+    @store ||= {} of String => StoreTypes
+  end
+end
+
+pub trait KemalContext
+  abstract def state : State
+  abstract def request : HTTPRequest
+  abstract def response : HTTPServerResponse
+
+  def params : ParamParser
+    if known = state.params
+      return known
+    end
+    made = ParamParser.new(request, route_lookup.params)
+    state.params = made
+    made
+  end
+
+  def params? : ParamParser?
+    state.params
+  end
+
+  def route_lookup : Result(Route)
+    if known = state.route
+      return known
+    end
+    found = RouteTable::INSTANCE.lookup(request.method, request.path)
+    state.route = found
+    found
+  end
+
+  def route? : Route?
+    route_lookup.payload
+  end
+
+  def route_found? : Bool
+    route_lookup.found?
+  end
+
+  # İsteğin metodu değişti: rota ve yol parametreleri yeniden bulunur.
+  def invalidate_route_cache : Nil
+    state.route = nil
+    if known = state.params
+      known.update_url_params(route_lookup.params)
+    end
+  end
+
+  # `GET` rotasının karşıladığı `HEAD` için `GET`.
+  def effective_route_method : String
+    method = request.method
+    return method unless method == "HEAD"
+    route = RouteTable::INSTANCE.lookup(method, request.path).payload
+    route ? route.method : method
+  end
+
+  def get(name : String) : StoreTypes
+    state.store[name]
+  end
+
+  def get?(name : String) : StoreTypes
+    state.store[name]?
+  end
+
+  def set(name : String, value : StoreTypes) : Nil
+    state.store[name] = value
+  end
+
+  def redirect(url : String | URI, status_code : Int32 = 302, body : String? = nil, close : Bool = true) : Nil
+    response.headers["Location"] = url.to_s
+    response.status_code = status_code
+    response.print(body) if body
+    response.close if close
+  end
+
+  def status(code : Int32) : self
+    response.status_code = code
+    self
+  end
+
+  def json(data : T, content_type : String = "application/json") : Nil forall T
+    response.content_type = content_type
+    response.print json_text(data)
+  end
+
+  def html(content : String, content_type : String = "text/html; charset=utf-8") : Nil
+    response.content_type = content_type
+    response.print content
+  end
+
+  def text(content : String, content_type : String = "text/plain; charset=utf-8") : Nil
+    response.content_type = content_type
+    response.print content
+  end
+
+  def xml(content : String, content_type : String = "application/xml; charset=utf-8") : Nil
+    response.content_type = content_type
+    response.print content
+  end
+end
+
+# Gövdesi `HTTPContext`in kapsamında çözülür, adlar o yüzden tam.
+impl KemalContext for HTTPContext
+  def state : KemalIyi::Core::Context::State
+    known = attachment
+    return known if known.is_a?(KemalIyi::Core::Context::State)
+    made = KemalIyi::Core::Context::State.new
+    self.attachment = made
+    made
+  end
+end

@@ -1,0 +1,784 @@
+module router_test
+
+import compat/http::{HTTPContext, HTTPHeaders, HTTPRequest}
+import core/route::{FilterBlock}
+import core/route_table::{RouteTable}
+import core/router::{Router}
+import radix::{Tree}
+
+import kemal::*
+import spec_helper::*
+
+test "routes GET request with prefix" do
+  before_each
+  router = Router.new
+  router.get "/users" do
+    "users list"
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("GET", "/api/users")
+  client_response = call_request_on_app(request)
+  assert_eq("users list", client_response.body)
+end
+
+test "routes POST request with prefix" do
+  before_each
+  router = Router.new
+  router.post "/users" do
+    "user created"
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("POST", "/api/users")
+  client_response = call_request_on_app(request)
+  assert_eq("user created", client_response.body)
+end
+
+test "routes PUT request with prefix" do
+  before_each
+  router = Router.new
+  router.put "/users/:id" do |env|
+    "user #{env.params.url["id"]} updated"
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("PUT", "/api/users/123")
+  client_response = call_request_on_app(request)
+  assert_eq("user 123 updated", client_response.body)
+end
+
+test "routes DELETE request with prefix" do
+  before_each
+  router = Router.new
+  router.delete "/users/:id" do |env|
+    "user #{env.params.url["id"]} deleted"
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("DELETE", "/api/users/456")
+  client_response = call_request_on_app(request)
+  assert_eq("user 456 deleted", client_response.body)
+end
+
+test "routes PATCH request" do
+  before_each
+  router = Router.new
+  router.patch "/users/:id" do
+    "user patched"
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("PATCH", "/api/users/1")
+  client_response = call_request_on_app(request)
+  assert_eq("user patched", client_response.body)
+end
+
+test "routes OPTIONS request" do
+  before_each
+  router = Router.new
+  router.options "/users" do |env|
+    env.response.headers["Allow"] = "GET, POST, OPTIONS"
+    ""
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("OPTIONS", "/api/users")
+  client_response = call_request_on_app(request)
+  assert_eq("GET, POST, OPTIONS", client_response.headers["Allow"])
+end
+
+test "routes QUERY request with prefix" do
+  before_each
+  router = Router.new
+  router.query "/users/search" do |env|
+    "searching for #{assert_ok { env.params.body }["q"]}"
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new(
+    "QUERY",
+    "/api/users/search",
+    body: "q=kemal",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded"}),
+  )
+  client_response = call_request_on_app(request)
+  assert_eq("searching for kemal", client_response.body)
+end
+
+test "mounts router without prefix" do
+  before_each
+  router = Router.new
+  router.get "/status" do
+    "ok"
+  end
+
+  mount router
+
+  request = HTTPRequest.new("GET", "/status")
+  client_response = call_request_on_app(request)
+  assert_eq("ok", client_response.body)
+end
+
+test "works alongside global DSL routes" do
+  before_each
+  # Global DSL route
+  get "/global" do
+    "global route"
+  end
+
+  # Router route
+  router = Router.new
+  router.get "/local" do
+    "router route"
+  end
+
+  mount "/api", router
+
+  # Test global route
+  global_request = HTTPRequest.new("GET", "/global")
+  global_response = call_request_on_app(global_request)
+  assert_eq("global route", global_response.body)
+
+  # Test router route
+  router_request = HTTPRequest.new("GET", "/api/local")
+  router_response = call_request_on_app(router_request)
+  assert_eq("router route", router_response.body)
+end
+
+test "applies before filter to router routes" do
+  before_each
+  router = Router.new
+
+  router.before do |env|
+    env.set "filtered", "yes"
+  end
+
+  router.get "/test" do |env|
+    env.get("filtered").to_s
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("GET", "/api/test")
+  client_response = call_request_on_app(request)
+  assert_eq("yes", client_response.body)
+end
+
+test "applies after filter to router routes" do
+  before_each
+  router = Router.new
+
+  router.after do |env|
+    env.response.headers["X-After-Filter"] = "applied"
+  end
+
+  router.get "/test" do
+    "test"
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("GET", "/api/test")
+  client_response = call_request_on_app(request)
+  assert_eq("applied", client_response.headers["X-After-Filter"])
+end
+
+test "applies method-specific before filter" do
+  before_each
+  router = Router.new
+
+  router.before_post do |env|
+    env.set "method", "post"
+  end
+
+  router.post "/test" do |env|
+    env.get("method").to_s
+  end
+
+  router.get "/test" do |env|
+    env.get?("method").to_s
+  end
+
+  mount "/api", router
+
+  post_request = HTTPRequest.new("POST", "/api/test")
+  post_response = call_request_on_app(post_request)
+  assert_eq("post", post_response.body)
+end
+
+test "applies QUERY-specific before filter" do
+  before_each
+  router = Router.new
+
+  router.before_query do |env|
+    env.set "method", "query"
+  end
+
+  router.query "/test" do |env|
+    env.get("method").to_s
+  end
+
+  router.get "/test" do |env|
+    env.get?("method").to_s
+  end
+
+  mount "/api", router
+
+  query_request = HTTPRequest.new("QUERY", "/api/test")
+  query_response = call_request_on_app(query_request)
+  assert_eq("query", query_response.body)
+
+  get_request = HTTPRequest.new("GET", "/api/test")
+  get_response = call_request_on_app(get_request)
+  assert_eq("", get_response.body)
+end
+
+test "applies filter to specific path" do
+  before_each
+  router = Router.new
+
+  router.before "/protected" do |env|
+    env.set "auth", "required"
+  end
+
+  router.get "/protected" do |env|
+    env.get("auth").to_s
+  end
+
+  router.get "/public" do |env|
+    env.get?("auth").to_s
+  end
+
+  mount "/api", router
+
+  protected_request = HTTPRequest.new("GET", "/api/protected")
+  protected_response = call_request_on_app(protected_request)
+  assert_eq("required", protected_response.body)
+end
+
+test "applies a filter registered with \"/*\" to every router route" do
+  before_each
+  router = Router.new
+
+  router.before "/*" do |env|
+    env.set "filtered", "yes"
+  end
+
+  router.get "/test" do |env|
+    env.get("filtered").to_s
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("GET", "/api/test")
+  client_response = call_request_on_app(request)
+  assert_eq("yes", client_response.body)
+end
+
+test "scopes a filter with a \"/*\" suffix to that subtree" do
+  before_each
+  router = Router.new
+
+  router.before "/admin/*" do |env|
+    env.set "auth", "required"
+  end
+
+  router.get "/admin/users" do |env|
+    env.get("auth").to_s
+  end
+
+  router.get "/public" do |env|
+    env.get?("auth").to_s
+  end
+
+  mount "/api", router
+
+  admin_response = call_request_on_app(HTTPRequest.new("GET", "/api/admin/users"))
+  assert_eq("required", admin_response.body)
+
+  public_response = call_request_on_app(HTTPRequest.new("GET", "/api/public"))
+  assert_eq("", public_response.body)
+end
+
+test "registers a filter once for a path that carries several methods" do
+  before_each
+  calls = 0
+
+  router = Router.new
+  router.before "/admin/*" do |_env|
+    calls += 1
+    ""
+  end
+
+  router.get "/admin/users" do
+    "get"
+  end
+
+  router.post "/admin/users" do
+    "post"
+  end
+
+  mount "/api", router
+
+  call_request_on_app(HTTPRequest.new("GET", "/api/admin/users"))
+  assert_eq(1, calls)
+end
+
+test "guards every router route when before_get is registered with \"/*\"" do
+  before_each
+  router = Router.new
+
+  router.before_get "/*" do |env|
+    unless env.request.headers["Authorization"]? == "Bearer s3cret"
+      halt env, status_code: 401, response: "Unauthorized"
+    end
+  end
+
+  handler_ran = false
+  router.get "/secret" do
+    handler_ran = true
+    "secret"
+  end
+
+  mount "/api", router
+
+  # A filter path that silently registered nowhere left the route wide open.
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/api/secret")).status)
+  assert_eq(401, call_request_on_app(HTTPRequest.new("HEAD", "/api/secret")).status)
+  assert(handler_ran == false)
+
+  headers = HTTPHeaders.of({"Authorization" => "Bearer s3cret"})
+  authorized = call_request_on_app(HTTPRequest.new("GET", "/api/secret", headers))
+  assert_eq(200, authorized.status)
+  assert_eq("secret", authorized.body)
+  assert(handler_ran == true)
+end
+
+test "applies namespace filters only within the namespace" do
+  before_each
+  router = Router.new
+
+  router.namespace "/admin" do |r|
+    r.before do |env|
+      halt env, 401, "unauthorized" unless env.request.headers["X-Admin"]? == "true"
+    end
+
+    r.get "/dashboard" do |env|
+      env.get("path").to_s
+    end
+  end
+
+  router.get "/public" do |env|
+    env.get("path").to_s
+  end
+
+  mount "/api", router
+
+  before_all do |env|
+    env.set "path", env.request.path
+  end
+
+  get "/public" do |env|
+    env.get("path").to_s
+  end
+
+  unauthorized_request = HTTPRequest.new("GET", "/api/admin/dashboard")
+  unauthorized_response = call_request_on_app(unauthorized_request)
+  assert_eq(401, unauthorized_response.status)
+  assert_eq("unauthorized", unauthorized_response.body)
+
+  authorized_request = HTTPRequest.new(
+    "GET",
+    "/api/admin/dashboard",
+    headers: HTTPHeaders.of({"X-Admin" => "true"}),
+  )
+  authorized_response = call_request_on_app(authorized_request)
+  assert_eq(200, authorized_response.status)
+  assert_eq("/api/admin/dashboard", authorized_response.body)
+
+  api_public_request = HTTPRequest.new("GET", "/api/public")
+  api_public_response = call_request_on_app(api_public_request)
+  assert_eq(200, api_public_response.status)
+  assert_eq("/api/public", api_public_response.body)
+
+  public_request = HTTPRequest.new("GET", "/public")
+  public_response = call_request_on_app(public_request)
+  assert_eq(200, public_response.status)
+  assert_eq("/public", public_response.body)
+end
+
+test "namespaces routes correctly" do
+  before_each
+  router = Router.new
+
+  router.namespace "/users" do |r|
+    r.get "/" do
+      "users index"
+    end
+
+    r.get "/:id" do |env|
+      "user #{env.params.url["id"]}"
+    end
+  end
+
+  mount "/api/v1", router
+
+  index_request = HTTPRequest.new("GET", "/api/v1/users")
+  index_response = call_request_on_app(index_request)
+  assert_eq("users index", index_response.body)
+
+  show_request = HTTPRequest.new("GET", "/api/v1/users/42")
+  show_response = call_request_on_app(show_request)
+  assert_eq("user 42", show_response.body)
+end
+
+test "supports multiple namespaces" do
+  before_each
+  router = Router.new
+
+  router.namespace "/users" do |r|
+    r.get "/" do
+      "users"
+    end
+  end
+
+  router.namespace "/posts" do |r|
+    r.get "/" do
+      "posts"
+    end
+  end
+
+  mount "/api", router
+
+  users_request = HTTPRequest.new("GET", "/api/users")
+  users_response = call_request_on_app(users_request)
+  assert_eq("users", users_response.body)
+
+  posts_request = HTTPRequest.new("GET", "/api/posts")
+  posts_response = call_request_on_app(posts_request)
+  assert_eq("posts", posts_response.body)
+end
+
+test "supports deeply nested routers" do
+  before_each
+  router = Router.new
+
+  router.namespace "/api" do |r|
+    r.namespace "/v1" do |r|
+      r.namespace "/users" do |r|
+        r.get "/" do
+          "deeply nested users"
+        end
+      end
+    end
+  end
+
+  mount router
+
+  request = HTTPRequest.new("GET", "/api/v1/users")
+  client_response = call_request_on_app(request)
+  assert_eq("deeply nested users", client_response.body)
+end
+
+test "mounts sub-router with mount method" do
+  before_each
+  users_router = Router.new
+  users_router.get "/" do
+    "users from sub-router"
+  end
+  users_router.get "/:id" do |env|
+    "user #{env.params.url["id"]} from sub-router"
+  end
+
+  api_router = Router.new
+  api_router.mount "/users", users_router
+
+  mount "/api", api_router
+
+  index_request = HTTPRequest.new("GET", "/api/users")
+  index_response = call_request_on_app(index_request)
+  assert_eq("users from sub-router", index_response.body)
+
+  show_request = HTTPRequest.new("GET", "/api/users/99")
+  show_response = call_request_on_app(show_request)
+  assert_eq("user 99 from sub-router", show_response.body)
+end
+
+test "applies namespace filters correctly" do
+  before_each
+  router = Router.new
+
+  router.namespace "/admin" do |r|
+    r.before do |env|
+      env.set "admin", "true"
+    end
+
+    r.get "/dashboard" do |env|
+      "admin: #{env.get("admin")}"
+    end
+  end
+
+  mount router
+
+  request = HTTPRequest.new("GET", "/admin/dashboard")
+  client_response = call_request_on_app(request)
+  assert_eq("admin: true", client_response.body)
+end
+
+# Router filters used to be keys in `Kemal::FilterHandler`'s radix tree, which
+# runs only the best match for a request path, so a more specific key from
+# anywhere else hid them.
+test "matches a filter path against the request path, not the route's spelling" do
+  before_each
+  router = Router.new
+  router.before "/users/:id" { |env| halt env, status_code: 401 }
+  router.before "/teams/admin" { |env| halt env, status_code: 403 }
+  router.before "/files/*rest" { |env| halt env, status_code: 401 }
+  router.before "/admin/" { |env| halt env, status_code: 401 }
+  router.get "/users/me" { "secret" }
+  router.get "/teams/:id" { "team" }
+  router.get "/files/:name" { "secret" }
+  router.get "/admin/users" { "secret" }
+
+  mount "/api", router
+
+  {"/api/users/me", "/api/files/a", "/api/admin/users"}.each do |path|
+    assert_eq(401, call_request_on_app(HTTPRequest.new("GET", path)).status)
+  end
+  assert_eq(403, call_request_on_app(HTTPRequest.new("GET", "/api/teams/admin")).status)
+  assert_eq("team", call_request_on_app(HTTPRequest.new("GET", "/api/teams/42")).body)
+end
+
+# A route's params match an empty segment and part of a segment, and its glob
+# matches nothing at all, so the filter on the same path has to as well.
+test "guards every request the route on the filter's path serves" do
+  before_each
+  router = Router.new
+  {"/users/:id", "/@:name", "/files/*rest", "/img-*rest"}.each do |path|
+    router.before(path) { |env| halt env, status_code: 401 }
+  end
+  router.get "/users/:id/posts" { "secret" }
+  router.get "/@:name" { "secret" }
+  router.get "/files/*rest" { "secret" }
+  router.get "/img-*rest" { "secret" }
+  router.get "/open/@:name" { "open" }
+
+  mount "/orgs/:org", router
+
+  {"/orgs/a/users/5/posts", "/orgs/a/users//posts", "/orgs//users/5/posts", "/orgs/a/@alice", "/orgs/a/@alice/",
+   "/orgs/a/files", "/orgs/a/files/", "/orgs/a/files/x/y", "/orgs/a/img-1"}.each do |path|
+    assert_eq({path, 401}, {path, call_request_on_app(HTTPRequest.new("GET", path)).status})
+  end
+  assert_eq("open", call_request_on_app(HTTPRequest.new("GET", "/orgs/a/open/@alice")).body)
+end
+
+# `:org*` is a param called "org*", not a glob.
+test "guards the paths below a param with a * in its name" do
+  before_each
+  router = Router.new
+  router.before("/docs/:path*") { |env| halt env, status_code: 401 }
+  router.get "/docs/:id/raw" { "secret" }
+  mount "/a/:org*", router
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/a/acme/docs/5/raw")).status)
+end
+
+test "matches a filter path where a route on it or below it does" do
+  before_each
+  filter_paths = ["/", "/admin", "/admin/", "/admin/*", "/users/:id", "/users/:id/posts", "/@:name", "/docs/:path*", "/a//b", "/files/*path"]
+  request_paths = ["/", "/admin", "/admin/", "/admin/x", "/adminx", "/users", "/users/", "/users/5", "/users/5/",
+                   "/users/5/posts", "/users/5/posts/1", "/users//posts", "/users//", "/@", "/@bob", "/@bob/x", "/a//b", "/a/b",
+                   "/files", "/files/", "/files/x/y", "/docs/x", "/docs/x/y"]
+
+  filter_paths.each_with_index do |filter_path, index|
+    ran = false
+    router = Router.new
+    router.before(filter_path) { ran = true }
+    router.get "/*any" { "" }
+    mount "/r#{index}", router
+    filters = route_of(RouteTable::INSTANCE.lookup("GET", "/r#{index}/any")).filters || {} of String => Array(FilterBlock)
+
+    routes = Tree(Bool).new
+    under = filter_path.ends_with?("/*") ? filter_path[0, filter_path.size - 2] : filter_path
+    routes.add("/r#{index}#{under.chomp('/')}/*", true)
+
+    request_paths.each do |request_path|
+      ran = false
+      request = HTTPRequest.new("GET", "/r#{index}#{request_path}")
+      context = HTTPContext.new(request)
+      filters["before/ALL"].each { |one| one.call(context) }
+      assert_eq({filter_path, request_path, routes.find(request.path).found?}, {filter_path, request_path, ran})
+    end
+  end
+end
+
+test "runs router before filters for a method the router does not serve on the path" do
+  before_each
+  router = Router.new
+  router.before do |env|
+    env.response.headers["Access-Control-Allow-Origin"] = "*"
+    halt env, status_code: 204 if env.request.method == "OPTIONS"
+  end
+  router.before "/admin" { |env| halt env, status_code: 401 }
+  router.get "/users" { "users" }
+  router.get "/admin/:id" { "secret" }
+
+  mount "/api", router
+
+  preflight = call_request_on_app(HTTPRequest.new("OPTIONS", "/api/users"))
+  assert_eq(204, preflight.status)
+  assert_eq("*", preflight.headers["Access-Control-Allow-Origin"])
+  assert_eq(401, call_request_on_app(HTTPRequest.new("DELETE", "/api/admin/1")).status)
+end
+
+test "leaves a top-level route on a router's path to the top-level filters" do
+  before_each
+  router = Router.new
+  router.before { |env| halt env, status_code: 401 }
+  router.get "/x" { "secret" }
+
+  mount "/api", router
+  post "/api/x" { "public" }
+
+  assert_eq("public", call_request_on_app(HTTPRequest.new("POST", "/api/x")).body)
+end
+
+test "initializes router with prefix" do
+  before_each
+  router = Router.new("/v2")
+  router.get "/status" do
+    "v2 status"
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("GET", "/api/v2/status")
+  client_response = call_request_on_app(request)
+  assert_eq("v2 status", client_response.body)
+end
+
+test "handles trailing slashes correctly" do
+  before_each
+  router = Router.new
+  router.get "/users/" do
+    "users with trailing slash"
+  end
+
+  mount "/api/", router
+
+  request = HTTPRequest.new("GET", "/api/users/")
+  client_response = call_request_on_app(request)
+  assert_eq("users with trailing slash", client_response.body)
+end
+
+test "handles root path in namespace" do
+  before_each
+  router = Router.new
+
+  router.namespace "/users" do |r|
+    r.get "" do
+      "users root"
+    end
+  end
+
+  mount "/api", router
+
+  request = HTTPRequest.new("GET", "/api/users")
+  client_response = call_request_on_app(request)
+  assert_eq("users root", client_response.body)
+end
+
+test "returns non-string values as empty string" do
+  before_each
+  router = Router.new
+  router.get "/number" do
+    42
+  end
+
+  mount router
+
+  request = HTTPRequest.new("GET", "/number")
+  client_response = call_request_on_app(request)
+  assert_eq("", client_response.body)
+end
+
+
+# Kemal'de bu testler aynı yola bir de WebSocket rotası koyar; burada HTTP kısmı.
+test "runs a filter once for routes that name the same param differently" do
+  before_each
+  count = 0
+  router = Router.new
+  router.before { count += 1 }
+  router.get "/rooms/:id" { "room" }
+  router.post "/rooms/:key" { "" }
+  mount "/api", router
+
+  assert_eq("room", call_request_on_app(HTTPRequest.new("GET", "/api/rooms/42")).body)
+  assert_eq(1, count)
+end
+
+test "leaves a top-level glob guard in force over a router with filters of its own" do
+  before_each
+  before_all "/api/*" { |env| halt env, status_code: 401 }
+  router = Router.new
+  router.before { }
+  router.get "/http" { "secret" }
+  mount "/api", router
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/api/http")).status)
+end
+
+test "keeps a router guard in force beside a more specific top-level filter" do
+  before_each
+  before_all "/api/rooms/lobby" { }
+  router = Router.new
+  router.before { |env| halt env, status_code: 401 }
+  router.get "/rooms/:id" { "secret" }
+  mount "/api", router
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/api/rooms/lobby")).status)
+end
+
+test "keeps guarding a trailing-slash route beside a longer sibling" do
+  before_each
+  router = Router.new
+  router.before { |env| halt env, status_code: 401 }
+  router.get "/chat/" { "secret" }
+  router.post "/chatroom" { "secret" }
+  mount "/api", router
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/api/chat/")).status)
+end
+
+test "scopes a filter path to routes that name its param differently" do
+  before_each
+  router = Router.new
+  router.before "/rooms/:id" { |env| halt env, status_code: 401 }
+  router.get "/rooms/:room_id" { "secret" }
+  mount "/api", router
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/api/rooms/42")).status)
+end
+
+test "keeps guarding routes that name their params differently" do
+  before_each
+  router = Router.new
+  router.before { |env| halt env, status_code: 401 }
+  router.get "/rooms/new" { "secret" }
+  router.get "/rooms/:id" { "secret" }
+  router.post "/rooms/:room_id" { "secret" }
+  mount "/api", router
+
+  {"/api/rooms/new", "/api/rooms/42"}.each do |path|
+    assert_eq(401, call_request_on_app(HTTPRequest.new("GET", path)).status)
+  end
+  assert_eq(401, call_request_on_app(HTTPRequest.new("POST", "/api/rooms/42")).status)
+end

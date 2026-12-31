@@ -1,0 +1,275 @@
+module response_helpers_test
+
+import std/json::{JSON}
+import compat/http::{HTTPRequest, HTTPServerResponse, json_text}
+
+import kemal::*
+import spec_helper::*
+
+test "sets content-type to application/json" do
+  before_each
+  get "/json-test" do |env|
+    env.json({message: "hello"})
+  end
+
+  request = HTTPRequest.new("GET", "/json-test")
+  client_response = call_request_on_app(request)
+  assert_eq("application/json", client_response.headers["Content-Type"])
+end
+
+test "serializes hash to JSON" do
+  before_each
+  get "/json-hash" do |env|
+    env.json({name: "alice", age: 30})
+  end
+
+  request = HTTPRequest.new("GET", "/json-hash")
+  client_response = call_request_on_app(request)
+  assert_eq(%({"name":"alice","age":30}), client_response.body)
+end
+
+test "serializes array to JSON" do
+  before_each
+  get "/json-array" do |env|
+    env.json([1, 2, 3])
+  end
+
+  request = HTTPRequest.new("GET", "/json-array")
+  client_response = call_request_on_app(request)
+  assert_eq("[1,2,3]", client_response.body)
+end
+
+test "accepts custom content_type (e.g. JSON API)" do
+  before_each
+  get "/json-api" do |env|
+    env.json({data: [] of String}, content_type: "application/vnd.api+json")
+  end
+
+  request = HTTPRequest.new("GET", "/json-api")
+  client_response = call_request_on_app(request)
+  assert_eq("application/vnd.api+json", client_response.headers["Content-Type"])
+  assert_eq(%({"data":[]}), client_response.body)
+end
+
+test "sets content-type to text/html" do
+  before_each
+  get "/html-test" do |env|
+    env.html("<h1>Hello</h1>")
+  end
+
+  request = HTTPRequest.new("GET", "/html-test")
+  client_response = call_request_on_app(request)
+  assert_eq("text/html; charset=utf-8", client_response.headers["Content-Type"])
+end
+
+test "returns HTML content" do
+  before_each
+  get "/html-content" do |env|
+    env.html("<div>Content</div>")
+  end
+
+  request = HTTPRequest.new("GET", "/html-content")
+  client_response = call_request_on_app(request)
+  assert_eq("<div>Content</div>", client_response.body)
+end
+
+test "sets content-type to text/plain" do
+  before_each
+  get "/text-test" do |env|
+    env.text("Hello World")
+  end
+
+  request = HTTPRequest.new("GET", "/text-test")
+  client_response = call_request_on_app(request)
+  assert_eq("text/plain; charset=utf-8", client_response.headers["Content-Type"])
+end
+
+test "returns plain text content" do
+  before_each
+  get "/text-content" do |env|
+    env.text("Plain text here")
+  end
+
+  request = HTTPRequest.new("GET", "/text-content")
+  client_response = call_request_on_app(request)
+  assert_eq("Plain text here", client_response.body)
+end
+
+test "sets content-type to application/xml" do
+  before_each
+  get "/xml-test" do |env|
+    env.xml("<root></root>")
+  end
+
+  request = HTTPRequest.new("GET", "/xml-test")
+  client_response = call_request_on_app(request)
+  assert_eq("application/xml; charset=utf-8", client_response.headers["Content-Type"])
+end
+
+test "returns XML content" do
+  before_each
+  get "/xml-content" do |env|
+    env.xml(%(<?xml version="1.0"?><rss><channel></channel></rss>))
+  end
+
+  request = HTTPRequest.new("GET", "/xml-content")
+  client_response = call_request_on_app(request)
+  assert_eq(%(<?xml version="1.0"?><rss><channel></channel></rss>), client_response.body)
+end
+
+test "sets the response status code" do
+  before_each
+  get "/status-only" do |env|
+    env.status(204)
+    ""
+  end
+
+  request = HTTPRequest.new("GET", "/status-only")
+  client_response = call_request_on_app(request)
+  assert_eq(204, client_response.status)
+end
+
+test "is chainable with json" do
+  before_each
+  get "/status-json" do |env|
+    env.status(201).json({id: 1, created: true})
+  end
+
+  request = HTTPRequest.new("GET", "/status-json")
+  client_response = call_request_on_app(request)
+  assert_eq(201, client_response.status)
+  assert_eq("application/json", client_response.headers["Content-Type"])
+  assert_eq(%({"id":1,"created":true}), client_response.body)
+end
+
+test "is chainable with html" do
+  before_each
+  get "/status-html" do |env|
+    env.status(404).html("<h1>Not Found</h1>")
+  end
+
+  request = HTTPRequest.new("GET", "/status-html")
+  client_response = call_request_on_app(request)
+  assert_eq(404, client_response.status)
+  assert_eq("text/html; charset=utf-8", client_response.headers["Content-Type"])
+end
+
+test "is chainable with text" do
+  before_each
+  get "/status-text" do |env|
+    env.status(500).text("Internal Server Error")
+  end
+
+  request = HTTPRequest.new("GET", "/status-text")
+  client_response = call_request_on_app(request)
+  assert_eq(500, client_response.status)
+  assert_eq("text/plain; charset=utf-8", client_response.headers["Content-Type"])
+end
+
+test "is chainable with xml" do
+  before_each
+  get "/status-xml" do |env|
+    env.status(400).xml("<error>Bad Request</error>")
+  end
+
+  request = HTTPRequest.new("GET", "/status-xml")
+  client_response = call_request_on_app(request)
+  assert_eq(400, client_response.status)
+  assert_eq("application/xml; charset=utf-8", client_response.headers["Content-Type"])
+end
+
+test "accepts HTTP::Status and is chainable with json" do
+  before_each
+  get "/status-enum-json" do |env|
+    env.status(404).json({error: "User not found"})
+  end
+
+  request = HTTPRequest.new("GET", "/status-enum-json")
+  client_response = call_request_on_app(request)
+  assert_eq(404, client_response.status)
+  assert_eq("application/json", client_response.headers["Content-Type"])
+  assert_includes(client_response.body, "User not found")
+end
+
+test "handles REST API create endpoint" do
+  before_each
+  post "/api/users" do |env|
+    env.status(201).json({id: 42, name: "Alice", created_at: "2024-01-01"})
+  end
+
+  request = HTTPRequest.new("POST", "/api/users")
+  client_response = call_request_on_app(request)
+  assert_eq(201, client_response.status)
+  assert_eq("application/json", client_response.headers["Content-Type"])
+end
+
+test "handles REST API not found" do
+  before_each
+  get "/api/users/999" do |env|
+    env.status(404).json({error: "User not found", code: "USER_NOT_FOUND"})
+  end
+
+  request = HTTPRequest.new("GET", "/api/users/999")
+  client_response = call_request_on_app(request)
+  assert_eq(404, client_response.status)
+  assert_includes(client_response.body, "User not found")
+end
+
+test "handles validation error" do
+  before_each
+  post "/api/validate" do |env|
+    env.status(422).json({
+      error:  "Validation failed",
+      fields: {
+        email: "is invalid",
+        name:  "is required",
+      },
+    })
+  end
+
+  request = HTTPRequest.new("POST", "/api/validate")
+  client_response = call_request_on_app(request)
+  assert_eq(422, client_response.status)
+  assert_includes(client_response.body, "Validation failed")
+end
+
+test "handles health check endpoint" do
+  before_each
+  get "/health" do |env|
+    env.text("OK")
+  end
+
+  request = HTTPRequest.new("GET", "/health")
+  client_response = call_request_on_app(request)
+  assert_eq(200, client_response.status)
+  assert_eq("OK", client_response.body)
+end
+
+test "handles RSS feed" do
+  before_each
+  get "/feed.xml" do |env|
+    env.xml(%(<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Blog</title></channel></rss>))
+  end
+
+  request = HTTPRequest.new("GET", "/feed.xml")
+  client_response = call_request_on_app(request)
+  assert_eq("application/xml; charset=utf-8", client_response.headers["Content-Type"])
+  assert_includes(client_response.body, "<rss")
+end
+
+test "json_text writes strings as std/json does" do
+  ["", "düz", "a\"b\\c", "satır\n\t\u0001\u007f", "a/b <i>~"].each do |text|
+    assert_eq(JSON.to_json(text), json_text(text))
+  end
+  assert_eq(%({"a b":[1,null,"x"],"c":{"k\\"":true,"2":false},"d":1.5}), json_text({"a b": [1, nil, "x"], c: {"k\"" => true, "2" => false}, d: 1.5}))
+end
+
+test "repeated headers keep a line each" do
+  response = HTTPServerResponse.new
+  response.headers.add("X-One", "1")
+  response.headers.add("Set-Cookie", "a=1")
+  response.headers.add("set-cookie", "b=2")
+  sent = response.to_response
+  assert_eq("1", sent.header("x-one"))
+  assert_eq(["a=1", "b=2"], sent.header_values("Set-Cookie"))
+end

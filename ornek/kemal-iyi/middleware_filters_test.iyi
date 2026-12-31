@@ -1,0 +1,359 @@
+module middleware_filters_test
+
+import compat/http::{HTTPRequest}
+import core/filter_handler::{FilterHandler}
+import core/route_handler::{RouteHandler}
+import std/http::{Response}
+
+import kemal::*
+import spec_helper::*
+
+class FilterTest
+  property modified : String? = nil
+end
+
+test "executes code before home request" do
+  before_each
+  test_filter = FilterTest.new
+  test_filter.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "GET", "/greetings", "before") { test_filter.modified = "true" }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/greetings") { test_filter.modified }
+
+  assert_eq("false", test_filter.modified)
+  request = HTTPRequest.new("GET", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true", client_response.body)
+end
+
+test "executes code before GET home request but not POST home request" do
+  before_each
+  test_filter = FilterTest.new
+  test_filter.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "GET", "/greetings", "before") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/greetings") { test_filter.modified }
+  add_route("POST", "/greetings") { test_filter.modified }
+
+  assert_eq("false", test_filter.modified)
+
+  request = HTTPRequest.new("GET", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true", client_response.body)
+
+  request = HTTPRequest.new("POST", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true", client_response.body)
+end
+
+test "executes code before all GET/POST home request" do
+  before_each
+  test_filter = FilterTest.new
+  test_filter.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "/greetings", "before") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+  filter(filter_middleware, "GET", "/greetings", "before") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+  filter(filter_middleware, "POST", "/greetings", "before") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/greetings") { test_filter.modified }
+  add_route("POST", "/greetings") { test_filter.modified }
+
+  assert_eq("false", test_filter.modified)
+
+  request = HTTPRequest.new("GET", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("false", client_response.body)
+
+  request = HTTPRequest.new("POST", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("false", client_response.body)
+end
+
+test "executes before_query filter for QUERY requests but not GET requests" do
+  before_each
+  before_query "/greetings" do |env|
+    env.set "filtered", "true"
+  end
+
+  query "/greetings" do |env|
+    env.get?("filtered").to_s
+  end
+
+  get "/greetings" do |env|
+    env.get?("filtered").to_s
+  end
+
+  query_response = call_request_on_app(HTTPRequest.new("QUERY", "/greetings"))
+  assert_eq("true", query_response.body)
+
+  get_response = call_request_on_app(HTTPRequest.new("GET", "/greetings"))
+  assert_eq("", get_response.body)
+end
+
+test "executes after_query filter for QUERY requests" do
+  before_each
+  after_query "/greetings" do |env|
+    env.response.headers["X-After-Query"] = "applied"
+  end
+
+  query "/greetings" do
+    "hello"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("QUERY", "/greetings"))
+  assert_eq("applied", response.headers["X-After-Query"])
+end
+
+test "executes code after home request" do
+  before_each
+  test_filter = FilterTest.new
+  test_filter.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "GET", "/greetings", "after") { test_filter.modified = "true" }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/greetings") { test_filter.modified }
+
+  assert_eq("false", test_filter.modified)
+  request = HTTPRequest.new("GET", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true", client_response.body)
+end
+
+test "executes code after GET home request but not POST home request" do
+  before_each
+  test_filter = FilterTest.new
+  test_filter.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "GET", "/greetings", "after") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/greetings") { test_filter.modified }
+  add_route("POST", "/greetings") { test_filter.modified }
+
+  assert_eq("false", test_filter.modified)
+
+  request = HTTPRequest.new("GET", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true", client_response.body)
+
+  request = HTTPRequest.new("POST", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true", client_response.body)
+end
+
+test "executes code after all GET/POST home request" do
+  before_each
+  test_filter = FilterTest.new
+  test_filter.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "/greetings", "after") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+  filter(filter_middleware, "GET", "/greetings", "after") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+  filter(filter_middleware, "POST", "/greetings", "after") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/greetings") { test_filter.modified }
+  add_route("POST", "/greetings") { test_filter.modified }
+
+  assert_eq("false", test_filter.modified)
+  request = HTTPRequest.new("GET", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("false", client_response.body)
+
+  request = HTTPRequest.new("POST", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("false", client_response.body)
+end
+
+test "executes 3 differents blocks after all request" do
+  before_each
+  test_filter = FilterTest.new
+  test_filter.modified = "false"
+  test_filter_second = FilterTest.new
+  test_filter_second.modified = "false"
+  test_filter_third = FilterTest.new
+  test_filter_third.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "/greetings", "before") { test_filter.modified = test_filter.modified == "true" ? "false" : "true" }
+  filter(filter_middleware, "ALL", "/greetings", "before") { test_filter_second.modified = test_filter_second.modified == "true" ? "false" : "true" }
+  filter(filter_middleware, "ALL", "/greetings", "before") { test_filter_third.modified = test_filter_third.modified == "true" ? "false" : "true" }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/greetings") { test_filter.modified }
+  add_route("POST", "/greetings") { test_filter_second.modified }
+  add_route("PUT", "/greetings") { test_filter_third.modified }
+
+  assert_eq("false", test_filter.modified)
+  assert_eq("false", test_filter_second.modified)
+  assert_eq("false", test_filter_third.modified)
+  request = HTTPRequest.new("GET", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true", client_response.body)
+
+  request = HTTPRequest.new("POST", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("false", client_response.body)
+
+  request = HTTPRequest.new("PUT", "/greetings")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true", client_response.body)
+end
+
+test "executes code before and after request" do
+  before_each
+  before_filter = FilterTest.new
+  before_filter.modified = "false"
+
+  after_filter = FilterTest.new
+  after_filter.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "*", "before") { before_filter.modified = "true" }
+  filter(filter_middleware, "ALL", "*", "after") { after_filter.modified = "true" }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/") { "#{before_filter.modified}-#{after_filter.modified}" }
+
+  assert_eq("false", before_filter.modified)
+  assert_eq("false", after_filter.modified)
+
+  request = HTTPRequest.new("GET", "/")
+  passed(filter_middleware, request)
+  client_response = through(kemal, request)
+  assert_eq("true-true", client_response.body)
+end
+
+test "executes before_all filter only once per request" do
+  before_each
+  execution_count = 0
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "*", "before") { execution_count += 1 }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/") { "home" }
+  add_route("GET", "/about") { "about" }
+
+  request = HTTPRequest.new("GET", "/")
+  passed(filter_middleware, request)
+  passed(kemal, request)
+  assert_eq(1, execution_count)
+
+  request = HTTPRequest.new("GET", "/about")
+  passed(filter_middleware, request)
+  passed(kemal, request)
+  assert_eq(2, execution_count)
+end
+
+test "executes before_all and path-specific filters once each" do
+  before_each
+  global_count = 0
+  path_count = 0
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "*", "before") { global_count += 1 }
+  filter(filter_middleware, "ALL", "/about", "before") { path_count += 1 }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/about") { "about" }
+
+  request = HTTPRequest.new("GET", "/about")
+  passed(filter_middleware, request)
+  passed(kemal, request)
+
+  assert_eq(1, global_count)
+  assert_eq(1, path_count)
+end
+
+test "executes before_all /* and /api/* filters correctly" do
+  before_each
+  global_count = 0
+  api_count = 0
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "/*", "before") { global_count += 1 }
+  filter(filter_middleware, "ALL", "/api/*", "before") { api_count += 1 }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/") { "home" }
+  add_route("GET", "/api/users") { "users" }
+
+  request = HTTPRequest.new("GET", "/")
+  passed(filter_middleware, request)
+  passed(kemal, request)
+  assert_eq(1, global_count)
+  assert_eq(0, api_count)
+
+  request = HTTPRequest.new("GET", "/api/users")
+  passed(filter_middleware, request)
+  passed(kemal, request)
+  assert_eq(2, global_count)
+  assert_eq(1, api_count)
+end
+
+test "treats * and /* as the same global filter path" do
+  before_each
+  star_count = 0
+  slash_star_count = 0
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "*", "before") { star_count += 1 }
+  filter(filter_middleware, "ALL", "/*", "before") { slash_star_count += 1 }
+
+  kemal = RouteHandler::INSTANCE
+  add_route("GET", "/") { "home" }
+
+  request = HTTPRequest.new("GET", "/")
+  passed(filter_middleware, request)
+  passed(kemal, request)
+
+  assert_eq(1, star_count)
+  assert_eq(1, slash_star_count)
+end
+
+test "executes before_all filter on 404" do
+  before_each
+  before_filter = FilterTest.new
+  before_filter.modified = "false"
+
+  filter_middleware = FilterHandler.new
+  filter(filter_middleware, "ALL", "*", "before") { before_filter.modified = "true" }
+
+  error 404 do
+    before_filter.modified
+  end
+
+  request = HTTPRequest.new("GET", "/not_found")
+  client_response = call_request_on_app(request)
+  assert_eq("true", client_response.body)
+end
+
+class FilterTest
+  property modified : String?
+end
+

@@ -1,0 +1,47 @@
+# Testlerin ortak parçası: Kemal'in `spec/spec_helper.cr`i.
+module spec_helper
+
+import std/http::{Response}
+import compat/http::{HTTPContext, HTTPHandler, HTTPRequest, wire}
+import core/filter_handler::{FilterHandler}
+import core/route::{FilterBlock, Route, answering}
+import radix::{Result}
+import core/route_table::{RouteTable}
+import kemal::*
+
+pub def before_each : Nil
+  Kemal.clear
+  config.env = "development"
+  config.logging = false
+end
+
+# İstek zincirden geçer, cevap telden geçmiş gibi yazılıp okunur.
+pub def call_request_on_app(request : HTTPRequest) : Response
+  through(setup, request)
+end
+
+pub def through(handler : HTTPHandler, request : HTTPRequest) : Response
+  wire(passed(handler, request))
+end
+
+# Kemal'inki `{io, context}` döner; burada bağlam yeter, `wire` cevabı okur.
+pub def passed(handler : HTTPHandler, request : HTTPRequest) : HTTPContext
+  context = HTTPContext.new(request)
+  if failure = handler.call(context)
+    raise "unhandled: #{failure.message}"
+  end
+  context
+end
+
+pub def filter(handler : FilterHandler, verb : String, path : String, type : String, &block : HTTPContext -> _) : Nil
+  handler.add(verb, path, type, FilterBlock.new(answering(&block)))
+end
+
+# DSL'de adı olmayan metotlar için.
+pub def add_route(verb : String, path : String, &block : HTTPContext -> _) : Nil
+  RouteTable::INSTANCE.add(verb, path, answering(&block))
+end
+
+pub def route_of(found : Result(Route)) : Route
+  found.payload || raise "no route"
+end

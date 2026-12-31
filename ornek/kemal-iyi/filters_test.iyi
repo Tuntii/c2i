@@ -1,0 +1,612 @@
+module filters_test
+
+import compat/http::{HTTPContext, HTTPHandler, HTTPHeaders, HTTPRequest}
+import core/filter_handler::{FilterHandler}
+import core/route_handler::{RouteHandler}
+import core/router::{Router}
+import radix::{Tree}
+
+import kemal::*
+import spec_helper::*
+
+test "handles with upcased 'POST'" do
+  before_each
+  before_post("*") do |env|
+    env.set "sensitive", "1"
+  end
+
+  post "/sensitive_post" do |env|
+    env.get "sensitive"
+  end
+
+  request = HTTPRequest.new("POST", "/sensitive_post")
+  client_response = call_request_on_app(request)
+  assert_eq(200, client_response.status)
+  assert_eq("1", client_response.body)
+end
+
+test "treats a downcased 'post' as unrouted" do
+  before_each
+  before_post("*") do |env|
+    env.set "sensitive", "1"
+  end
+
+  post "/sensitive_post" do
+    "sensitive"
+  end
+
+  request = HTTPRequest.new("post", "/sensitive_post")
+  client_response = call_request_on_app(request)
+  # HTTP methods are case sensitive (RFC 9110 §9.1), so `post` matches no
+  # route. The path is routed for `POST`, which makes this a 405 rather than
+  # a 404.
+  assert_eq(405, client_response.status)
+  assert_eq("POST", client_response.headers["Allow"])
+  assert_eq("Method Not Allowed", client_response.body)
+end
+
+test "runs before_get filters so HEAD cannot bypass them" do
+  before_each
+  before_get("/admin/*") do |env|
+    unless env.request.headers["Authorization"]? == "Bearer s3cret"
+      halt env, status_code: 401, response: "Unauthorized"
+    end
+  end
+
+  handler_ran = false
+  get "/admin/users" do
+    handler_ran = true
+    "users"
+  end
+
+  # No explicit HEAD route exists, so the GET handler serves this request.
+  # The GET filters have to guard it just like they guard a plain GET.
+  request = HTTPRequest.new("HEAD", "/admin/users")
+  client_response = call_request_on_app(request)
+  assert_eq(401, client_response.status)
+  assert(handler_ran == false)
+end
+
+test "runs after_get filters so HEAD is not missing from audit logs" do
+  before_each
+  calls = [] of String
+
+  after_get("/admin/*") do |_env|
+    calls << "after_get"
+  end
+
+  get "/admin/users" do
+    calls << "handler"
+    "users"
+  end
+
+  request = HTTPRequest.new("HEAD", "/admin/users")
+  client_response = call_request_on_app(request)
+  assert_eq(200, client_response.status)
+  assert_eq(["handler", "after_get"], calls)
+end
+
+test "runs filters registered for the HEAD verb alongside the GET filters" do
+  before_each
+  calls = [] of String
+
+  filter(FilterHandler::INSTANCE, "HEAD", "/admin/*", "before") do |_env|
+    calls << "before_head"
+  end
+  before_get("/admin/*") do |_env|
+    calls << "before_get"
+  end
+
+  get "/admin/users" do
+    calls << "handler"
+    "users"
+  end
+
+  # Picking up the GET filters must not drop the ones registered for HEAD.
+  request = HTTPRequest.new("HEAD", "/admin/users")
+  assert_eq(200, call_request_on_app(request).status)
+  assert_eq(["before_head", "before_get", "handler"], calls)
+end
+
+test "keeps the HEAD verb for an explicit HEAD route" do
+  before_each
+  calls = [] of String
+
+  before_get("/admin/*") do |_env|
+    calls << "before_get"
+  end
+  filter(FilterHandler::INSTANCE, "HEAD", "/admin/*", "before") do |_env|
+    calls << "before_head"
+  end
+
+  add_route("HEAD", "/admin/users") { "" }
+  get "/admin/users" do
+    "users"
+  end
+
+  request = HTTPRequest.new("HEAD", "/admin/users")
+  client_response = call_request_on_app(request)
+  assert_eq(200, client_response.status)
+  assert_eq(["before_head"], calls)
+end
+
+test "still runs the GET filters for a plain GET request" do
+  before_each
+  calls = [] of String
+
+  before_get("/admin/*") do |_env|
+    calls << "before_get"
+  end
+  after_get("/admin/*") do |_env|
+    calls << "after_get"
+  end
+
+  get "/admin/users" do
+    calls << "handler"
+    "users"
+  end
+
+  request = HTTPRequest.new("GET", "/admin/users")
+  client_response = call_request_on_app(request)
+  assert_eq(200, client_response.status)
+  assert_eq("users", client_response.body)
+  assert_eq(["before_get", "handler", "after_get"], calls)
+end
+
+test "does not crash when modifying headers for large responses (#759)" do
+  before_each
+  after_get("*") do |env|
+    env.response.content_type = "application/json"
+  end
+
+  # Large enough to overflow the 8KB response output buffer: the headers
+  # are flushed to the client before the after filter runs, so the header
+  # change raises. The response must still be delivered intact instead of
+  # crashing with an unhandled exception (#759).
+  body = "a" * 100_000
+
+  get "/big" do
+    body
+  end
+
+  request = HTTPRequest.new("GET", "/big")
+  client_response = call_request_on_app(request)
+  assert_eq(200, client_response.status)
+  assert_eq(body, client_response.body)
+end
+
+test "can modify response headers for small responses" do
+  before_each
+  after_get("*") do |env|
+    env.response.content_type = "application/json"
+  end
+
+  get "/small" do
+    "ok"
+  end
+
+  request = HTTPRequest.new("GET", "/small")
+  client_response = call_request_on_app(request)
+  assert_eq(200, client_response.status)
+  assert_eq("application/json", client_response.headers["Content-Type"])
+  assert_eq("ok", client_response.body)
+end
+
+test "renders 500 when an after filter raises before the headers are sent" do
+  before_each
+  after_get("*") do |_env|
+    raise "after filter error"
+  end
+
+  get "/small" do
+    "ok"
+  end
+
+  request = HTTPRequest.new("GET", "/small")
+  client_response = call_request_on_app(request)
+  assert_eq(500, client_response.status)
+end
+
+# Kemal'de 8 KB'ı aşan cevap filtre koşmadan yola çıkar ve 200 kalır; burada
+# cevap zincir bitene kadar bellekte, hata sayfası yerine geçer.
+test "renders 500 when an after filter raises, however large the response" do
+  before_each
+  after_get("*") do |_env|
+    raise "after filter error"
+  end
+
+  body = "a" * 100_000
+
+  get "/big" do
+    body
+  end
+
+  request = HTTPRequest.new("GET", "/big")
+  client_response = call_request_on_app(request)
+  assert_eq(500, client_response.status)
+end
+
+test "does not crash when the route already streamed the response body" do
+  before_each
+  after_get("*") do |env|
+    env.response.content_type = "application/json"
+  end
+
+  body = "b" * 100_000
+
+  get "/stream" do |env|
+    env.response.print(body)
+    ""
+  end
+
+  request = HTTPRequest.new("GET", "/stream")
+  client_response = call_request_on_app(request)
+  assert_eq(200, client_response.status)
+  assert_eq(body, client_response.body)
+end
+
+test "runs before_all for an unmatched path whether or not an error handler is registered" do
+  before_each
+  # `Kemal.run` registers an `error 404` outside the `test` environment and
+  # nothing does inside it; `before_all` used to run only when one existed, so
+  # an authentication guard ran in production and not under spec.
+  assert(Kemal.config.error_handlers.has_key?(404) == false)
+
+  before_all("*") do |env|
+    env.response.headers["X-Seen"] = "1"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/nope"))
+  assert_eq(404, response.status)
+  assert_eq("1", response.headers["X-Seen"])
+end
+
+test "lets before_all answer an unmatched path itself" do
+  before_each
+  before_all("*") do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/nope"))
+  assert_eq(401, response.status)
+  assert_eq("auth required", response.body)
+end
+
+# A method holding a `/` used to pick the route it resolved to while leaving
+# `request.path` pointing somewhere else, so a path-scoped filter never
+# recognized the request as one of its own (#820).
+test "cannot step around a prefix-scoped before filter" do
+  before_each
+  before_all("/admin/*") do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+
+  get "/admin/secret" do
+    "TOP-SECRET-DATA"
+  end
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/admin/secret")).status)
+
+  response = call_request_on_app(HTTPRequest.new("GET/admin", "/secret"))
+  assert_eq(400, response.status)
+  assert(!response.body.includes?("TOP-SECRET-DATA"))
+end
+
+test "cannot step around an exact-path before filter" do
+  before_each
+  before_get("/account") do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+
+  get "/account" do
+    "ACCOUNT-DATA"
+  end
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/account")).status)
+
+  response = call_request_on_app(HTTPRequest.new("GET/account", "/"))
+  assert_eq(400, response.status)
+  assert(!response.body.includes?("ACCOUNT-DATA"))
+end
+
+# Path filters used to share one radix tree, which runs the single best
+# match for the request path: a more specific filter path hid a broader
+# guard on the same request. The specific filter is registered first below,
+# so it runs before the guard halts and both are seen to run.
+test "runs a glob guard next to a more specific static filter" do
+  before_each
+  before_all "/api/public" do |env|
+    env.response.headers["X-Public"] = "1"
+  end
+  before_all "/api/*" do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+  get "/api/public" { "PUBLIC" }
+  get "/api/secret" { "SECRET" }
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/api/public"))
+  assert_eq(401, response.status)
+  assert_eq("1", response.headers["X-Public"])
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/api/secret")).status)
+end
+
+test "runs a param guard next to a static filter on one of its paths" do
+  before_each
+  before_get "/users/me" do |env|
+    env.response.headers["X-Me"] = "1"
+  end
+  before_get "/users/:id" do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+  get "/users/:id" { "USER" }
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/users/me"))
+  assert_eq(401, response.status)
+  assert_eq("1", response.headers["X-Me"])
+end
+
+test "runs both filters on paths that differ by a trailing slash" do
+  before_each
+  before_all "/admin" do |env|
+    env.response.headers["X-Admin"] = "1"
+  end
+  before_all "/admin/" do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+  get "/admin" { "ADMIN" }
+
+  {"/admin", "/admin/"}.each do |path|
+    response = call_request_on_app(HTTPRequest.new("GET", path))
+    assert_eq(401, response.status)
+    assert_eq("1", response.headers["X-Admin"])
+  end
+end
+
+test "runs a glob guard next to a filter on its own prefix" do
+  before_each
+  before_all "/admin/" do |env|
+    env.response.headers["X-Admin"] = "1"
+  end
+  before_all "/admin/*" do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+  get "/admin" { "ADMIN" }
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/admin"))
+  assert_eq(401, response.status)
+  assert_eq("1", response.headers["X-Admin"])
+end
+
+test "matches each filter path exactly where radix does on its own" do
+  before_each
+  filter_paths = ["/", "/admin", "/admin/", "/admin/*", "/users/:id", "/users/:id/posts", "/a//b", "/files/*path",
+                  "/@:name", "/items:action", "/users/:id/", "/city/:name", "/v1/*rest/end"]
+  request_paths = ["/", "/admin", "/admin/", "/admin/x", "/adminx", "/users", "/users/", "/users/5",
+                   "/users/5/", "/users/5/posts", "/a//b", "/a/b", "/files", "/files/x/y",
+                   "/filesx", "/files/", "/users//", "/users//posts", "/users/%2F", "/users/:id",
+                   "/@", "/@kim", "/@kim/posts", "/items", "/items:purge", "/itemsets", "/items/a",
+                   "/city/%ED%95%9C%EA%B8%80", "/city/", "/v1", "/v1/", "/v1/nested/path", "/v1x"]
+
+  filter_paths.each do |filter_path|
+    radix = Tree(Bool).new
+    radix.add "/before/ALL/#{filter_path}", true
+    ran = false
+    handler = FilterHandler.new
+    filter(handler, "ALL", filter_path, "before") { ran = true }
+
+    request_paths.each do |request_path|
+      ran = false
+      handler.call(HTTPContext.new(HTTPRequest.new("GET", request_path)))
+      assert_eq({filter_path, request_path, radix.find("/before/ALL/#{request_path}").found?}, {filter_path, request_path, ran})
+    end
+  end
+end
+
+test "keeps filter order when simple matches and Radix lookups overlap" do
+  before_each
+  calls = [] of String
+  before_get "/items/:id/parts/:part" { calls << "first" }
+  before_get "/items/*" { calls << "glob" }
+  before_get "/items/:id/parts/*rest" { calls << "last" }
+  get "/items/:id/parts/:part" { |env| env.params.url["part"] }
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/items/42/parts/a%2Fb"))
+  assert_eq(%w[first glob last], calls)
+  assert_eq("a/b", response.body)
+end
+
+test "runs a filter path whose key the shared tree split" do
+  before_each
+  calls = [] of String
+  before_get "/users/:id" { calls << "user" }
+  before_get "/users/:uid/posts" { calls << "posts" }
+  get "/users/:id" { "USER" }
+  get "/users/:id/posts" { "POSTS" }
+
+  call_request_on_app(HTTPRequest.new("GET", "/users/5"))
+  call_request_on_app(HTTPRequest.new("GET", "/users/5/posts"))
+  assert_eq(["user", "posts"], calls)
+end
+
+test "takes filter paths the shared tree refused" do
+  before_each
+  calls = [] of String
+  before_get "/users/me" { calls << "me" }
+  before_get "/users/:id" { calls << "user" }
+  before_get "/users/:uid/posts" { calls << "posts" }
+  get "/users/:id/posts" { "POSTS" }
+
+  assert_eq(200, call_request_on_app(HTTPRequest.new("GET", "/users/5/posts")).status)
+  assert_eq(["posts"], calls)
+end
+
+test "runs a block registered for several matching paths once" do
+  before_each
+  calls = 0
+  before_all ["/admin", "/admin/*"] { calls += 1 }
+  before_all ["/admin", "/admin"] { calls += 10 }
+  get "/admin" { "ADMIN" }
+  get "/admin/users" { "USERS" }
+
+  call_request_on_app(HTTPRequest.new("GET", "/admin"))
+  assert_eq(11, calls)
+  call_request_on_app(HTTPRequest.new("GET", "/admin/users"))
+  assert_eq(12, calls)
+end
+
+test "runs no before filter after one that halts, in any step" do
+  before_each
+  calls = [] of String
+  before_all "/api/*" do |env|
+    calls << "guard"
+    halt env, status_code: 401, response: "auth required"
+  end
+  before_all "/api/*" { calls << "same path" }
+  before_all "/api/public" { |env| calls << "all"; env.response.content_type = "application/json" }
+  before_get "*" { calls << "global get" }
+  before_get "/api/public" { |env| calls << "get"; env.response.content_type = "application/json" }
+  after_get "/api/public" { calls << "after get" }
+  after_all { calls << "after all" }
+
+  router = Router.new
+  router.before { calls << "router" }
+  router.get "/public" { calls << "handler"; "PUBLIC" }
+  mount "/api", router
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/api/public"))
+  assert_eq(401, response.status)
+  assert_eq("auth required", response.body)
+  assert_eq(["guard", "after get", "after all"], calls)
+end
+
+# Kemal bunu sıkıştırma ve cevabı bekleten ara katmanların altında da dener;
+# uyum paketinde cevabın sarılacak çıktısı yoktur.
+test "keeps a refused request from its route" do
+  before_each
+  calls = [] of String
+  before_all "/halt" { |env| halt env, status_code: 401, response: "auth required" }
+  before_all "/redirect" { |env| env.redirect("/login") }
+  before_all "/*" { calls << "global" }
+  before_all "/halt" { calls << "later filter" }
+  router = Router.new
+  router.before { |env| halt env, status_code: 401, response: "auth required" }
+  router.get "/x" { calls << "handler"; "SECRET" }
+  router.post "/x" { calls << "handler"; "SECRET" }
+  mount "/router", router
+  ["/halt", "/redirect"].each do |path|
+    get(path) { calls << "handler"; "SECRET" }
+    post(path) { calls << "handler"; "SECRET" }
+  end
+
+  {"/halt" => 401, "/redirect" => 302, "/router/x" => 401}.each do |path, status|
+    %w[GET HEAD POST].each do |method|
+      calls.truncate(0, 0)
+      response = call_request_on_app(HTTPRequest.new(method, path))
+      assert_eq({path, method, status, ["global"]}, {path, method, response.status, calls})
+      assert(!response.body.includes?("SECRET"))
+    end
+  end
+end
+
+test "renders the error page of a refused request" do
+  before_each
+  ran = false
+  error(401) { "error page" }
+  before_all { |env| halt env.status(401) }
+  get("/") { ran = true; "SECRET" }
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(401, response.status)
+  assert(!response.body.includes?("SECRET"))
+  assert(ran == false)
+end
+
+test "runs no path filter after a global filter that halts" do
+  before_each
+  ran = false
+  before_all { |env| halt env, status_code: 401, response: "auth required" }
+  before_all "/api/public" { ran = true }
+  get "/api/public" { "PUBLIC" }
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("GET", "/api/public")).status)
+  assert(ran == false)
+end
+
+test "runs every matching after filter" do
+  before_each
+  calls = [] of String
+  after_get "/reports/*" { calls << "glob" }
+  after_get "/reports/:id" { calls << "param" }
+  after_get "/reports/daily" { calls << "static" }
+  get "/reports/:id" { calls << "handler"; "REPORT" }
+
+  call_request_on_app(HTTPRequest.new("GET", "/reports/daily"))
+  assert_eq(["handler", "glob", "param", "static"], calls)
+end
+
+test "runs every matching GET filter for a HEAD served by the GET route" do
+  before_each
+  before_get "/admin/users" do |env|
+    env.response.headers["X-Users"] = "1"
+  end
+  before_get "/admin/*" do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+  handler_ran = false
+  get "/admin/users" { handler_ran = true; "users" }
+
+  response = call_request_on_app(HTTPRequest.new("HEAD", "/admin/users"))
+  assert_eq(401, response.status)
+  assert_eq("1", response.headers["X-Users"])
+  assert(handler_ran == false)
+end
+
+test "runs every matching before_all filter for an unrouted request" do
+  before_each
+  before_all "/api/nope" do |env|
+    env.response.headers["X-Nope"] = "1"
+  end
+  before_all "/api/*" do |env|
+    halt env, status_code: 401, response: "auth required"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/api/nope"))
+  assert_eq(401, response.status)
+  assert_eq("1", response.headers["X-Nope"])
+end
+
+test "runs global filters first, then path filters in the order their paths were registered" do
+  before_each
+  calls = [] of String
+  before_get "/orders/me" { calls << "static 1" }
+  before_get "/orders/*" { calls << "glob" }
+  before_get "*" { calls << "global" }
+  before_get "/orders/:id" { calls << "param" }
+  before_get "/orders/me" { calls << "static 2" }
+  before_get "/orders/other" { calls << "unmatched" }
+  get "/orders/:id" { calls << "handler"; "ORDER" }
+
+  call_request_on_app(HTTPRequest.new("GET", "/orders/me"))
+  assert_eq(["global", "static 1", "static 2", "glob", "param", "handler"], calls)
+end
+
+
+# No explicit HEAD route exists, so the GET handler serves the request; the GET
+# filters have to guard it just like they guard a plain GET.
+test "runs before_get filters so HEAD cannot bypass them" do
+  before_each
+  before_get "/admin/*" do |env|
+    halt env, status_code: 401, response: "Unauthorized" unless env.request.headers["Authorization"]? == "Bearer s3cret"
+  end
+  ran = false
+  get "/admin/users" do
+    ran = true
+    "users"
+  end
+
+  assert_eq(401, call_request_on_app(HTTPRequest.new("HEAD", "/admin/users")).status)
+  assert(!ran)
+  allowed = HTTPRequest.new("HEAD", "/admin/users", HTTPHeaders.of({"Authorization" => "Bearer s3cret"}))
+  assert_eq(200, call_request_on_app(allowed).status)
+  assert(ran)
+end

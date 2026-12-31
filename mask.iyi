@@ -1,0 +1,203 @@
+# Crystal kaynağının dize ve yorumlarını boşlukla örter; satır ve sütunlar
+# yerinde kalır. Kurallar böylece bir yorumdaki `rescue`a takılmaz.
+module mask
+
+import std/text
+
+# `#{...}` içi koddur, örtülmez.
+pub def mask(source : String) : String
+  Masker.new(source.bytes).run
+end
+
+class Masker
+  @src : Array(UInt8)
+  @out : Array(UInt8)
+  @at : Int32
+  @heredocs : Array(String)
+
+  def initialize(@src : Array(UInt8))
+    @out = [] of UInt8
+    @at = 0
+    @heredocs = [] of String
+  end
+
+  def run : String
+    code(false)
+    String.new(@out)
+  end
+
+  private def peek(ahead : Int32 = 0) : Char
+    at = @at + ahead
+    return '\0' if at < 0 || at >= @src.size
+    byte = @src[at]
+    byte < 128_u8 ? byte.to_i32.chr : 'é'
+  end
+
+  private def keep : Nil
+    @out << @src[@at]
+    @at += 1
+  end
+
+  private def hide : Nil
+    return if @at >= @src.size
+    @out << (@src[@at] == 10_u8 ? 10_u8 : 32_u8)
+    @at += 1
+  end
+
+  # Kod okur; `nested` ise eşleşen `}` ile döner.
+  private def code(nested : Bool) : Nil
+    depth = 0
+    while @at < @src.size
+      c = peek
+      if c == '\n'
+        keep
+        heredoc_bodies
+      elsif c == '#'
+        while @at < @src.size && peek != '\n'
+          hide
+        end
+      elsif c == '"' || c == '`'
+        keep
+        text(c, c)
+      elsif c == '\'' && char_length > 0
+        char_length.times { hide }
+      elsif c == '%' && percent_open
+        percent
+      elsif c == '/' && regex_here?
+        keep
+        text('/', '/')
+      elsif c == '<' && peek(1) == '<' && peek(2) == '-'
+        heredoc_start
+      elsif c == '{'
+        depth += 1
+        keep
+      elsif c == '}'
+        return if nested && depth == 0
+        depth -= 1
+        keep
+      else
+        keep
+      end
+    end
+  end
+
+  private def text(open : Char, close : Char, raw : Bool = false) : Nil
+    depth = 0
+    while @at < @src.size
+      c = peek
+      if c == '\\' && !raw
+        hide
+        hide
+      elsif c == '#' && peek(1) == '{' && !raw
+        keep
+        keep
+        code(true)
+        keep if @at < @src.size
+      elsif c == close && depth == 0
+        keep
+        return
+      else
+        depth += 1 if c == open && open != close
+        depth -= 1 if c == close
+        hide
+      end
+    end
+  end
+
+  private def char_length : Int32
+    if peek(1) == '\\'
+      n = 2
+      while n < 12 && peek(n + 1) != '\'' && peek(n + 1) != '\n'
+        n += 1
+      end
+      return peek(n + 1) == '\'' ? n + 2 : 0
+    end
+    n = 2
+    while n < 5 && peek(n) != '\'' && peek(n - 1) == 'é'
+      n += 1
+    end
+    peek(n) == '\'' ? n + 1 : 0
+  end
+
+  private def percent_open : Bool
+    at = "wiqQrx".includes?(peek(1).to_s) ? 2 : 1
+    return false unless "([{<|".includes?(peek(at).to_s)
+    at == 2 || !value_before?
+  end
+
+  private def percent : Nil
+    kind = peek(1)
+    keep
+    keep if "wiqQrx".includes?(kind.to_s)
+    open = peek
+    keep
+    close = case open
+            when '(' then ')'
+            when '[' then ']'
+            when '{' then '}'
+            when '<' then '>'
+            else          open
+            end
+    text(open, close, "wiq".includes?(kind.to_s))
+  end
+
+  # Önünde bir değer varsa `/` bölmedir.
+  private def regex_here? : Bool
+    return false if peek(1) == '/' || peek(1) == '=' && value_before?
+    !value_before? || (peek(-1) == ' ' && peek(1) != ' ')
+  end
+
+  private def value_before? : Bool
+    at = -1
+    while peek(at) == ' '
+      at -= 1
+    end
+    c = peek(at)
+    c.ascii_alphanumeric? || ")]}\"_?!é".includes?(c.to_s)
+  end
+
+  private def heredoc_start : Nil
+    3.times { keep }
+    quoted = peek == '\''
+    keep if quoted
+    name = ""
+    while peek.ascii_alphanumeric? || peek == '_'
+      name += peek.to_s
+      keep
+    end
+    keep if quoted && peek == '\''
+    @heredocs << name unless name.empty?
+  end
+
+  private def heredoc_bodies : Nil
+    names = @heredocs
+    @heredocs = [] of String
+    names.each do |name|
+      while @at < @src.size
+        ending = line.strip == name
+        while @at < @src.size && peek != '\n'
+          if peek == '#' && peek(1) == '{'
+            keep
+            keep
+            code(true)
+            keep if @at < @src.size
+          else
+            hide
+          end
+        end
+        keep if @at < @src.size
+        break if ending
+      end
+    end
+  end
+
+  private def line : String
+    bytes = [] of UInt8
+    at = @at
+    while at < @src.size && @src[at] != 10_u8
+      bytes << @src[at]
+      at += 1
+    end
+    String.new(bytes)
+  end
+end

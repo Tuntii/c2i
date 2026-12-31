@@ -1,0 +1,352 @@
+module main
+
+import std/file::{File}
+import std/regex::{Regex}
+import std/file_utils::{FileUtils}
+import std/dir::{Dir}
+import std/json::{JSON}
+import rules::{Rules, DEFAULT}
+import check::{scan, Report, Finding}
+import spec::{spec}
+import shapes::{shapes}
+import clash::{parted, unshadowed}
+import ecr::{with_templates}
+import bangs::{bangs, with_bangs}
+import mend::{with_import}
+import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
+import extend::{absorbed, extended, reaches?, unwrapped, without}
+import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names}
+
+AGENT  = {{ read_file("rules/ajan.md") }}
+COMPAT = {{ read_file("compat/http.iyi") }}
+FORM = {{ read_file("compat/form.iyi") }}
+STATIC = {{ read_file("compat/static.iyi") }}
+SOCKETS = {{ read_file("compat/websocket.iyi") }}
+CRYSTAL = {{ read_file("compat/crystal.iyi") }}
+THROWN = {{ read_file("compat/exceptions.iyi") }}
+
+HELP = <<-TEXT
+  crystaltoiyi: Crystal projesini iyi'ye taşır
+
+    crystaltoiyi check PROJE [--json] [--all] [--rules DOSYA]
+        ne kendiliğinden geçer, ne elle bakılmalı, ne eksik
+    crystaltoiyi convert PROJE --out KLASÖR [--iyi22 YOL] [--iyi YOL] [--no-annotate]
+        iyi modüllerini, KALAN.md, kalan.json ve AJAN.md yazar
+        --iyi22: `migrate` bilen iyi 0.22 (varsayılan: iyi)
+        --iyi:   çıkanı denetleyen iyi (varsayılan: iyi)
+    crystaltoiyi spec KLASÖR|DOSYA --out KLASÖR [--in KLASÖR] [--rules DOSYA]
+        `*_spec.cr` testlerini `*_test.iyi` olarak yazar
+        --in: `convert`in çıktısı; türler oradan import edilir
+    crystaltoiyi rules
+        gömülü kuralları yazar; değiştirmek için PROJE/c2i.toml aç
+  TEXT
+
+def fail(why : String) : NoReturn
+  STDERR.puts "crystaltoiyi: #{why}"
+  exit 2
+end
+
+def load_rules(project : String, named : String?) : Rules
+  rules = Rules.new
+  if problem = rules.add(DEFAULT)
+    fail "gömülü kurallar: #{problem}"
+  end
+  path = named || File.join(project, "c2i.toml")
+  text = File.read?(path)
+  if text.is_a?(String)
+    if problem = rules.add(text)
+      fail "#{path}: #{problem}"
+    end
+  elsif named
+    fail "#{path} okunamadı"
+  end
+  rules
+end
+
+def as_json(report : Report) : String
+  rows = report.findings.map do |f|
+    {"file" => f.file, "line" => f.line.to_s, "id" => f.id, "kind" => f.kind, "code" => f.code, "why" => f.why, "do" => f.do_this}
+  end
+  JSON.to_json(rows)
+end
+
+def show(report : Report, all : Bool) : Nil
+  puts "#{report.files} dosya, #{report.lines} satır kod"
+  puts "  kendiliğinden geçen yer : #{report.count("auto")}"
+  puts "  elle bakılacak yer      : #{report.count("manual")}"
+  puts "  engel                   : #{report.count("blocker")}"
+  puts "  hiçbir kurala takılmayan satır: #{report.lines - report.open_lines} / #{report.lines}"
+  ["blocker", "manual", "auto"].each do |kind|
+    groups = {} of String => Array(Finding)
+    report.findings.each do |f|
+      next unless f.kind == kind
+      list = groups[f.id]? || [] of Finding
+      list << f
+      groups[f.id] = list
+    end
+    next if groups.empty?
+    puts ""
+    puts({"blocker" => "ENGEL", "manual" => "ELLE", "auto" => "KENDİLİĞİNDEN"}[kind])
+    groups.each do |id, found|
+      first = found[0]
+      puts "  #{id} (#{found.size}): #{first.why}"
+      puts "    → #{first.do_this}" unless kind == "auto"
+      found.each_with_index do |f, index|
+        next if index >= 4 && !all
+        puts "      #{f.file}:#{f.line}  #{f.code}#{kind == "auto" ? "  → #{f.do_this}" : ""}"
+      end
+      puts "      … #{found.size - 4} yer daha (--all)" if found.size > 4 && !all
+    end
+  end
+end
+
+def remaining(done : Converted, refused : Array(Refusal), left : Array(String)) : String
+  text = "# Kalan iş\n\n"
+  text += "#{done.modules.size} modül yazıldı, #{done.modules.size - refused.size} tanesi derleniyor.\n"
+  unless done.sidecars.empty?
+    text += "\n## iyi olmayan dosyalar\n\nBaşkasının türünü yeniden açıyorlar, elle taşınmalı.\n\n"
+    done.sidecars.each { |name| text += "- `#{name}`\n" }
+  end
+  text += "\n## Çevrilmeyen parçalar\n\n" unless left.empty?
+  left.each { |line| text += "- #{line}\n" }
+  text += "\n## Derleyicinin ilk hatası\n\n" unless refused.empty?
+  refused.each { |r| text += "### #{r.file}\n\n```text\n#{r.text}\n```\n\n" }
+  text += "\n## Kurallara takılan yerler\n\n"
+  ["blocker", "manual"].each do |kind|
+    done.report.findings.each do |f|
+      text += "- `#{f.file}:#{f.line}` **#{f.id}** `#{f.code}`: #{f.do_this}\n" if f.kind == kind
+    end
+  end
+  text
+end
+
+def save(path : String, text : String) : Nil
+  problem = File.write?(path, text)
+  fail "#{path} yazılamadı: #{problem.message}" if problem
+end
+
+# `lib/`deki bir shard'ı çevirir ve modüllerini projeninkilerin yanına koyar.
+# `migrate`in düşürdüğü yerinde değişiklikleri ve ezdiği işlevleri geri koyar.
+def mutate(project : String, into : String) : Nil
+  sources = {} of String => String
+  root = "#{project.gsub("\\", "/")}/src/"
+  Dir.glob("#{root}**/*.cr").sorted.each do |path|
+    text = File.read?(path)
+    sources[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
+  end
+  found = bangs(sources.values)
+  templates = {} of String => String
+  Dir.glob("#{root}**/*.ecr").each do |path|
+    text = File.read?(path)
+    templates[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
+  end
+  named = exports(into)
+  iyi_files(into).each do |path|
+    text = File.read?(path)
+    next unless text.is_a?(String)
+    apart = parted(text, sources)
+    apart.renamed.each { |line| puts "aynı ada inen işlev ayrıldı: #{line}" }
+    fixed = with_namesakes(with_templates(with_bangs(unshadowed(apart.text, sources), found), templates), named)
+    save path, fixed unless fixed == text
+  end
+  found.unclear.each { |line| puts "elle bak, yerinde değişiklik düşmüş olabilir: #{line}" }
+end
+
+def bring(project : String, name : String, into : String, iyi22 : String) : Names
+  source = File.join(project, "lib/#{name}")
+  apart = File.join(into, ".paket/#{name}")
+  Dir.mkdir_p(File.dirname(apart))
+  if problem = migrate(iyi22, source, apart, false)
+    fail "#{name}: #{problem}"
+  end
+  mutate source, apart
+  found = names(File.join(source, "src"), apart)
+  root = apart.gsub("\\", "/")
+  moving = iyi_files(apart) + Dir.glob("#{root}/src/**/*.ecr")
+  version = version_of(source)
+  moving.each do |path|
+    target = File.join(into, path.gsub("\\", "/")[root.size + 1..-1])
+    fail "#{name}: #{target} projede de var" if File.exists?(target)
+    text = File.read?(path)
+    fail "#{path} okunamadı" unless text.is_a?(String)
+    Dir.mkdir_p(File.dirname(target))
+    save target, shapes(text, version)
+  end
+  puts "paket #{name}: #{iyi_files(apart).size} modül"
+  found
+end
+
+# Yeniden açılan kütüphane türlerini ve karşılığı olmayan üst sınıfları, adlar daha
+# Crystal'inkiyken çevirir. Dönen: elle bakılacakların cümleleri.
+def reopen(into : String, rules : Rules) : Array(String)
+  left = [] of String
+  root = "#{into.gsub("\\", "/")}/"
+  texts = {} of String => String
+  iyi_files(into).each do |path|
+    text = File.read?(path)
+    next unless text.is_a?(String)
+    held = without(text, rules.missing)
+    held.names.each { |one| left << "`#{one}`: üst sınıfın karşılığı yok, kurulduğu an durur" }
+    texts[path.gsub("\\", "/")[root.size..-1].chomp(".iyi")] = held.text
+  end
+  roots = texts.keys.map { |name| qualified(name.partition("/")[0]) }.uniq
+  texts.keys.each { |name| texts[name] = unwrapped(texts[name], roots, qualified(name)) }
+  Dir.glob("#{root}*_crystal.cr").sorted.each do |path|
+    source = File.read?(path)
+    next unless source.is_a?(String)
+    line = "require \"./#{File.basename(path)}\""
+    owner = texts.keys.find { |name| (texts[name]? || "").includes?(line) }
+    next unless owner
+    made = extended(source, rules.open.keys, rules.types.keys)
+    made.left.each { |one| left << one }
+    next if made.text.empty?
+    texts[owner] = "#{texts[owner].gsub("#{line}\n", "")}\n#{made.text.gsub(Regex.new("(^|[^A-Za-z0-9_:])#{qualified(owner)}::"), "\\1")}"
+    File.delete(path)
+    rules.open.keys.each do |type|
+      next unless made.text.includes?(" for #{type}\n")
+      texts.keys.each do |name|
+        next if name == owner || !reaches?(texts[name], type, made.names)
+        # Sahibi onu import ediyorsa döngü olurdu; etmiyorsa sahibini import eder.
+        if Regex.new("(^|\\n)import #{Regex.escape(name)}(::|\\n)").match(texts[owner])
+          texts[owner] = absorbed(texts[owner], name, texts[name])
+          texts.delete(name)
+          File.delete("#{root}#{name}.iyi")
+          texts.keys.each { |one| texts[one] = texts[one].gsub("import #{name}\n", "import #{owner}\n").gsub("import #{name}::", "import #{owner}::").gsub("#{qualified(name)}::", "#{qualified(owner)}::") }
+          puts "#{name} -> #{owner}: birbirine muhtaç, tek modül oldu"
+        else
+          texts[name] = with_import(texts[name], owner)
+        end
+      end
+    end
+  end
+  texts.each { |name, text| save "#{root}#{name}.iyi", text }
+  left
+end
+
+def carry(project : String, into : String, iyi22 : String, iyi : String, annotate : Bool, rules : Rules) : Nil
+  fail "#{into} dolu; elle yaptıkların ezilmesin diye üstüne yazılmaz" if File.exists?(into) && !Dir.empty?(into)
+  if problem = migrate(iyi22, project, into, annotate)
+    fail problem
+  end
+  mutate project, into
+  carried = packages(project, rules).map { |name| bring(project, name, into, iyi22) }
+  FileUtils.rm_rf(File.join(into, ".paket")) unless carried.empty?
+  left = reopen(into, rules)
+  done = convert(into, rules, carried)
+  Dir.mkdir_p(File.join(into, "compat"))
+  save File.join(into, "compat/http.iyi"), COMPAT
+  save File.join(into, "compat/websocket.iyi"), SOCKETS
+  save File.join(into, "compat/crystal.iyi"), CRYSTAL
+  save File.join(into, "compat/static.iyi"), STATIC
+  save File.join(into, "compat/exceptions.iyi"), THROWN if rules.throws?
+  save File.join(into, "compat/form.iyi"), FORM if rules.throws?
+  mended = [] of String
+  refused = ask(iyi, into, done.modules, mended)
+  save File.join(into, "KALAN.md"), remaining(done, refused, left)
+  save File.join(into, "kalan.json"), as_json(done.report)
+  save File.join(into, "AJAN.md"), AGENT
+  puts "#{done.modules.size} modül, #{done.edits + mended.size} yer kendiliğinden değişti"
+  puts "derlenen: #{done.modules.size - refused.size} / #{done.modules.size}"
+  puts "elle: #{done.report.count("manual")}, engel: #{done.report.count("blocker")}, iyi olmayan dosya: #{done.sidecars.size}"
+  puts "kalan iş: #{File.join(into, "KALAN.md")}"
+end
+
+LITERAL = Regex.new("[ (]/[^ /]")
+
+def carry_specs(from : String, into : String, rules : Rules, given : String?) : Nil
+  folder = File.directory?(from)
+  paths = folder ? Dir.glob("#{from.gsub("\\", "/")}/**/*_spec.cr").sorted : [from]
+  fail "#{from} altında *_spec.cr yok" if paths.empty?
+  helper = File.read?(File.join(folder ? from : File.dirname(from), "spec_helper.cr"))
+  reset = helper.is_a?(String) && helper.includes?("Spec.before_each")
+  project = File.dirname(folder ? from.chomp("/") : File.dirname(from))
+  known = [] of Names
+  if given
+    known << names_for_tests(File.join(project, "src"), given)
+    # Testler shard'ın adını da anar: `Radix::Tree`.
+    packages(project, rules).each { |name| known << names("#{project}/lib/#{name}/src", given) }
+  end
+  Dir.mkdir_p(into)
+  # Ad çakışırsa klasörü öne yazılır: `middleware/filters_spec.cr`.
+  root = folder ? from : File.dirname(from)
+  paths.each do |path|
+    source = File.read?(path)
+    fail "#{path} okunamadı" unless source.is_a?(String)
+    name = path.gsub("\\", "/")[root.size..-1].lchop('/').gsub("/", "_").chomp("_spec.cr") + "_test"
+    target = File.join(into, "#{name}.iyi")
+    fail "#{target} var; elle yaptıkların ezilmesin diye üstüne yazılmaz" if File.exists?(target)
+    # Dışa açılan yardımcı tam tip ister, dosyanın içindeki istemez.
+    source = "#{helper}\n#{source}" if given && helper.is_a?(String)
+    made = spec(name, source, rules, reset, known)
+    text = with_import(made.text, "compat/crystal")
+    text = with_import(text, "std/regex", "Regex") if LITERAL === text
+    save target, text
+    puts "#{name}.iyi: #{made.tests} test, elle: #{made.left.size}#{made.left.empty? ? "" : " (satır #{made.left.join(", ")})"}"
+    puts "  `__DIR__` geçiyor: dosyanın yeri değişti, yolu denetle" if source.includes?("__DIR__")
+  end
+  puts "her testin başında `before_each` çağrılır; spec_helper'daki sıfırlamayı o adla yaz" if reset
+end
+
+def run(args : Array(String)) : Nil
+  json = false
+  all = false
+  annotate = true
+  named : String? = nil
+  into : String? = nil
+  given : String? = nil
+  iyi22 = "iyi"
+  iyi = "iyi"
+  rest = [] of String
+  index = 0
+  while index < args.size
+    case args[index]
+    when "--json" then json = true
+    when "--all"  then all = true
+    when "--rules"
+      index += 1
+      named = args[index]? || fail("--rules bir dosya ister")
+    when "--out"
+      index += 1
+      into = args[index]? || fail("--out bir klasör ister")
+    when "--in"
+      index += 1
+      given = args[index]? || fail("--in bir klasör ister")
+    when "--iyi22"
+      index += 1
+      iyi22 = args[index]? || fail("--iyi22 bir yol ister")
+    when "--iyi"
+      index += 1
+      iyi = args[index]? || fail("--iyi bir yol ister")
+    when "--no-annotate" then annotate = false
+    else
+      fail "bilinmeyen seçenek #{args[index]}" if args[index].starts_with?("--")
+      rest << args[index]
+    end
+    index += 1
+  end
+  case rest[0]?
+  when "rules" then puts DEFAULT
+  when "check"
+    project = rest[1]? || fail("hangi proje? crystaltoiyi check PROJE")
+    fail "#{project} bir klasör değil" unless File.directory?(project)
+    report = scan(project, load_rules(project, named))
+    fail "#{project} altında .cr dosyası yok" if report.files == 0
+    if json
+      puts as_json(report)
+    else
+      show(report, all)
+    end
+  when "convert"
+    project = rest[1]? || fail("hangi proje? crystaltoiyi convert PROJE --out KLASÖR")
+    fail "#{project} bir klasör değil" unless File.directory?(project)
+    carry(project, into || fail("--out KLASÖR gerekli"), iyi22, iyi, annotate, load_rules(project, named))
+  when "spec"
+    from = rest[1]? || fail("hangi testler? crystaltoiyi spec KLASÖR --out KLASÖR")
+    fail "#{from} yok" unless File.exists?(from)
+    carry_specs(from, into || fail("--out KLASÖR gerekli"), load_rules(File.dirname(from), named), given)
+  else
+    puts HELP
+  end
+end
+
+run(Program.args)

@@ -1,0 +1,54 @@
+# Zincirin sonu: rotayı koşar.
+module core/route_handler
+
+import std/text
+import compat/http::{HTTPContext, HTTPHandler, HTTPRequest}
+import core/config::{config}
+import core/context
+import core/exceptions::{BadRequest, CustomException, InvalidQueryRequest, MethodNotAllowed, RouteNotFound}
+import core/route_table::{RouteTable}
+import core/utils::{malformed_request_target?, valid_method?}
+
+pub class RouteHandler < HTTPHandler
+  INSTANCE = new
+
+  def initialize
+  end
+
+  def call(context : HTTPContext) : Error?
+    response = context.response
+    return nil if response.closed?
+    request = context.request
+    if !valid_method?(request.method) || malformed_request_target?(request.method, request.path)
+      response.headers["Connection"] = "close"
+      return BadRequest.new
+    end
+
+    route = context.route?
+    unless route
+      allowed = RouteTable::INSTANCE.allowed_methods(request.path)
+      return RouteNotFound.new if allowed.empty? || allowed.includes?(request.method)
+      return MethodNotAllowed.new(allowed)
+    end
+    return InvalidQueryRequest.new if untyped_query?(request)
+
+    content = route.handler.call(context)
+    return content if content.is_a?(Error)
+    return CustomException.new(response.status_code) if config.error_handlers.has_key?(response.status_code)
+    response.print(content)
+    nil
+  end
+
+  # RFC 10008: gövdeli QUERY türünü söylemek zorunda.
+  private def untyped_query?(request : HTTPRequest) : Bool
+    return false unless request.method == "QUERY"
+    type = request.headers["Content-Type"]?
+    return false if type && !type.blank?
+    coding = request.headers["Transfer-Encoding"]?
+    return true if coding && coding.downcase.includes?("chunked")
+    length = request.headers["Content-Length"]?
+    return false unless length
+    size = length.to_i64?
+    size ? size > 0 : true
+  end
+end

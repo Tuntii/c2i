@@ -1,0 +1,18 @@
+module packages_test
+
+import packages::{apart_name, spaces, with_namesakes}
+
+test "full names come from the indent" do
+  found = spaces("module A\n  class B\n    V_1 = 1\n    struct C::D\n    end\n  end\n  enum E\n  end\nend")
+  assert_eq(["A", "A::B", "A::B::V_1", "A::B::C::D", "A::E"], found.keys)
+end
+
+test "a class its own submodule hides is written in full" do
+  exports = {"a/styles" => ["Styles"]}
+  assert_eq("module a\n# Styles\nx : Styles::Styles\ny = Styles::Styles.new(\"Styles\")\nz : A::Styles", with_namesakes("module a\n# Styles\nx : Styles\ny = Styles.new(\"Styles\")\nz : A::Styles", exports))
+  assert_eq("module b\nx : Styles", with_namesakes("module b\nx : Styles", exports))
+end
+
+test "a function's new name" do
+  assert_eq("frame_parser_parse", apart_name("A::B::Frame::Parser", "parse"))
+end

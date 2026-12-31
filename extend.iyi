@@ -1,0 +1,341 @@
+# `migrate`in çevirmeden bıraktığı yan dosyalar (`context_crystal.cr`): projenin
+# yeniden açtığı kütüphane türleri. iyi'de tür başkasının dosyasında açılmaz;
+# metotlar `trait` + `impl`, yeni alanlar `attachment`taki bir durum sınıfı olur.
+module extend
+
+import std/text
+import std/regex::{Regex}
+import mask::{mask}
+
+TYPE    = Regex.new("^\\s*(?:abstract\\s+)?(?:class|struct|module)\\s+([A-Z][A-Za-z0-9_:]*)\\s*$")
+CLOSER  = Regex.new("^(?:end\\b|\\{%\\s*end\\s*%\\})")
+MIDDLE  = Regex.new("^(?:rescue|ensure|else|elsif|\\)|\\{%\\s*(?:else|elsif))")
+FIELD   = Regex.new("^@([a-z_][a-z0-9_]*)\\s*:\\s*([^=]+?)\\s*(?:=\\s*(.+))?$")
+LOOSE   = Regex.new("^@([a-z_][a-z0-9_]*)\\s*=\\s*(true|false|-?[0-9]+|\"[^\"]*\")$")
+READER  = Regex.new("^(property|getter)\\s+([a-z_][a-z0-9_]*)\\s*:\\s*([^={]+?)\\s*(?:=\\s*(.+))?$")
+CONST   = Regex.new("^([A-Z][A-Z0-9_]*)\\s*=\\s*\\[(.*)\\]$")
+SPLAT   = Regex.new("Union\\(\\{\\{\\s*([A-Z][A-Z0-9_]*)\\.splat\\s*\\}\\}\\)")
+NAMED   = Regex.new("^(?:private\\s+|protected\\s+)?def\\s+([a-z_][A-Za-z0-9_]*[?!=]?)")
+SETS    = Regex.new("@([a-z_][a-z0-9_]*)\\s*(?:\\|\\|)?=(?:[^=~>]|$)")
+ANSWERS = Regex.new("def\\s+[a-z_0-9]+\\??\\s*:\\s*(\\S+)\\s*\\n\\s*@([a-z_][a-z0-9_]*)\\s*\\n\\s*end")
+STORED  = Regex.new("@([a-z_][a-z0-9_]*)")
+
+pub struct Extended
+  # Modüle eklenecek metin; boş: hiçbir tür çevrilemedi.
+  getter text : String
+  # Eklenen metotların adları.
+  getter names : Array(String)
+  # Çevrilemeyenler, cümle olarak.
+  getter left : Array(String)
+
+  def initialize(@text : String, @names : Array(String), @left : Array(String))
+  end
+end
+
+struct Field
+  getter name : String
+  getter type : String
+  getter value : String
+
+  def initialize(@name : String, @type : String, @value : String)
+  end
+end
+
+# *open*: `attachment`ı olan türler. *types*: kuralların tür adları.
+pub def extended(source : String, open : Array(String), types : Array(String)) : Extended
+  made = [] of String
+  names = [] of String
+  left = [] of String
+  reopened(source.split("\n"), "").each do |path, lines|
+    unless open.includes?(path)
+      left << "`#{path}` yeniden açılıyor, uyum paketinde yeri yok"
+      next
+    end
+    made << one(path, lines, types, names, left)
+  end
+  Extended.new(made.reject(&.empty?).join("\n"), names, left)
+end
+
+# Türün tam adı -> gövdesi, girintisiz.
+def reopened(lines : Array(String), around : String) : Array(Tuple(String, Array(String)))
+  found = [] of Tuple(String, Array(String))
+  own = [] of String
+  chunks(lines).each do |chunk|
+    head = chunk.find { |line| !remark?(line) } || ""
+    unless type = TYPE.match(head)
+      chunk.each { |line| own << line }
+      next
+    end
+    from = chunk.index(head) || 0
+    path = around.empty? ? type[1] : "#{around}::#{type[1]}"
+    reopened(dedented(chunk[from + 1...-1]), path).each { |one| found << one }
+  end
+  found << {around, own} if !around.empty? && own.any? { |line| !remark?(line) }
+  found
+end
+
+def remark?(line : String) : Bool
+  line.strip.empty? || line.lstrip.starts_with?("#")
+end
+
+def dedented(lines : Array(String)) : Array(String)
+  first = lines.find { |line| !line.strip.empty? } || ""
+  depth = first.size - first.lstrip.size
+  lines.map { |line| line.strip.empty? ? "" : line[depth..-1] }
+end
+
+# En dıştaki parçalar: yorumlarıyla bir satır ya da `end`ine kadar bir blok.
+def chunks(lines : Array(String)) : Array(Array(String))
+  codes = mask(lines.join("\n")).split("\n")
+  made = [] of Array(String)
+  held = [] of String
+  index = 0
+  while index < lines.size
+    held << lines[index]
+    code = codes[index]
+    index += 1
+    next if code.strip.empty? || code.starts_with?(" ")
+    after = index
+    while after < codes.size && codes[after].strip.empty?
+      after += 1
+    end
+    if after < codes.size && (codes[after].starts_with?(" ") || CLOSER === codes[after])
+      while index < lines.size
+        held << lines[index]
+        index += 1
+        break if CLOSER === codes[index - 1]
+      end
+    end
+    made << held
+    held = [] of String
+  end
+  made
+end
+
+def one(path : String, lines : Array(String), types : Array(String), names : Array(String), left : Array(String)) : String
+  name = path.rpartition("::")[2]
+  fields = [] of Field
+  consts = {} of String => String
+  outer = [] of String
+  defs = [] of String
+  queue = chunks(lines)
+  index = 0
+  while index < queue.size
+    chunk = queue[index]
+    index += 1
+    from = chunk.index { |line| !remark?(line) }
+    next if from.nil?
+    head = chunk[from].strip
+    if head == "macro finished"
+      queue = queue[0...index] + chunks(dedented(chunk[from + 1...-1])) + queue[index..-1]
+    elsif found = FIELD.match(head)
+      fields << Field.new(found[1], found[2], found[3]? || "nil")
+    elsif found = LOOSE.match(head)
+      value = found[2]
+      type = value == "true" || value == "false" ? "Bool" : value.starts_with?("\"") ? "String" : "Int32"
+      fields << Field.new(found[1], type, value)
+    elsif found = READER.match(head)
+      fields << Field.new(found[2], found[3], found[4]? || "nil")
+      defs << "def #{found[2]} : #{found[3]}\n  @#{found[2]}\nend"
+      defs << "def #{found[2]}=(value : #{found[3]}) : #{found[3]}\n  @#{found[2]} = value\nend" if found[1] == "property"
+    elsif found = CONST.match(head)
+      consts[found[1]] = found[2].split(",").map(&.strip).join(" | ")
+    elsif head.starts_with?("alias ")
+      outer << head
+    elsif chunk.any? { |line| mask(line).includes?("previous_def") }
+      what = NAMED.match(head)
+      left << "`#{path}#{what ? "##{what[1]}" : ""}` eskisini eziyor (`previous_def`): #{what ? "uyum paketindeki kullanılıyor" : head}"
+    elsif named = NAMED.match(head)
+      names << named[1]
+      start = chunk.index { |line| !line.strip.empty? } || 0
+      defs << chunk[start..-1].join("\n")
+    else
+      left << "`#{path}` içinde çevrilmedi: `#{head}`"
+    end
+  end
+  outer = outer.map { |line| (used = SPLAT.match(line)) && consts.has_key?(used[1]) ? line.gsub(SPLAT, consts[used[1]]) : line }
+  body = defs.join("\n\n")
+  born(body, fields).each do |field|
+    if field.type.empty?
+      left << "`#{path}` hiçbir yerde tipi yazmayan `@#{field.name}` alanını kullanıyor"
+      return ""
+    end
+    fields << field
+  end
+  state = "#{name.downcase}_state"
+  body = with_fields(body, fields, state)
+  types.each do |type|
+    next unless type.starts_with?("#{path}::")
+    body = body.gsub(Regex.new("(^|[^A-Za-z0-9_:])#{type[path.size + 2..-1]}\\b"), "\\1#{type}")
+  end
+  made = outer.dup
+  unless fields.empty?
+    made << "" << "pub class #{name}State < HTTPAttachment"
+    fields.each { |field| made << "  property #{field.name} : #{field.type} = #{field.value}" }
+    made << "end"
+    body = "def #{state} : #{name}State\n  kept = attachment\n  return kept if kept.is_a?(#{name}State)\n  fresh = #{name}State.new\n  self.attachment = fresh\n  fresh\nend\n\n#{body}"
+  end
+  made << "" << "pub trait #{name}Extra"
+  body.split("\n").each { |line| made << (line.empty? ? "" : "  #{line}") }
+  made << "end" << "" << "impl #{name}Extra for #{path}" << "end" << ""
+  made.join("\n")
+end
+
+# Bildirilmemiş ama atanan alanlar; tipi `def x? : T` söyler.
+def born(body : String, fields : Array(Field)) : Array(Field)
+  told = {} of String => String
+  body.scan(ANSWERS).each { |found| told[found[2]] = found[1] }
+  made = [] of Field
+  mask(body).scan(SETS).each do |found|
+    name = found[1]
+    next if fields.any? { |one| one.name == name } || made.any? { |one| one.name == name }
+    made << Field.new(name, told[name]? || "", "nil")
+  end
+  made
+end
+
+# `@x`: yeni alansa durumdan, türün kendi alanıysa okuyucusundan.
+def with_fields(body : String, fields : Array(Field), state : String) : String
+  body.split("\n").map do |line|
+    at = 0
+    while found = STORED.match(mask(line), at)
+      put = "#{fields.any? { |one| one.name == found[1] } ? state : "self"}.#{found[1]}"
+      line = line[0...found.begin] + put + line[found.end..-1]
+      at = found.begin + put.size
+    end
+    line
+  end.join("\n")
+end
+
+# *text*'in uzantı metotlarını kullanan yer: `context.params`. Alıcı, türü yazılı
+# bir değişkendir ya da `context`/`env`dir.
+pub def reaches?(text : String, path : String, names : Array(String)) : Bool
+  code = mask(text)
+  held = ["context", "env"]
+  code.scan(Regex.new("\\b([a-z_][a-z0-9_]*)\\s*:\\s*#{Regex.escape(path)}\\b")).each { |found| held << found[1] }
+  code.scan(Regex.new("(?:^|[^A-Za-z0-9_.])(#{held.join("|")})\\.([a-z_][a-z0-9_]*[?]?)")).any? { |found| names.includes?(found[2]) }
+end
+
+# *name* modülünü *text*'in sonuna katar: birbirine muhtaç iki modül iyi'de tek
+# modül olur, import döngüsü kurulamaz.
+pub def absorbed(text : String, name : String, other : String) : String
+  own = text.split("\n").reject { |line| line.strip == "import #{name}" || line.starts_with?("import #{name}::") }
+  held = own.select { |line| header?(line) }
+  body = [] of String
+  extra = [] of String
+  other.split("\n").each do |line|
+    next if line.starts_with?("module ")
+    if header?(line)
+      extra << line unless held.includes?(line)
+    else
+      body << line
+    end
+  end
+  at = own.index { |line| line.starts_with?("module ") } || 0
+  (own[0..at] + extra + own[at + 1..-1] + ["# ── #{name}.cr ──"] + body).join("\n")
+end
+
+def header?(line : String) : Bool
+  line.starts_with?("import ") || line.starts_with?("require ")
+end
+
+DERIVED = Regex.new("^(\\s*)((?:pub\\s+|private\\s+)?class\\s+([A-Z][A-Za-z0-9_]*))\\s*<\\s*([A-Z][A-Za-z0-9_:]*)\\s*$")
+IF      = Regex.new("^\\{%\\s*if\\b")
+LIB     = Regex.new("^\\s*lib\\s+[A-Z]")
+
+pub struct Replaced
+  getter text : String
+  # Yerine duran sınıf konanlar: `Ad < Taban`.
+  getter names : Array(String)
+
+  def initialize(@text : String, @names : Array(String))
+  end
+end
+
+# Üst sınıfının iyi'de karşılığı olmayan sınıf çevrilemez. Yerine, kurulduğu an
+# nedenini söyleyip duran biri konur: kullanmayan uygulama çalışır, kullanan bilir.
+pub def without(text : String, missing : Hash(String, String)) : Replaced
+  names = [] of String
+  parts = [] of Array(String)
+  text.split("\n").each do |line|
+    parts << [] of String if parts.empty? || line.starts_with?("# ── ")
+    parts[-1] << line
+  end
+  made = parts.map do |part|
+    swapped = replaced(part, missing, names)
+    # Yalnız o sınıf için açılmış C bağlaması da gider.
+    swapped == part ? part : chunks(swapped).reject { |chunk| IF === (chunk.find { |line| !remark?(line) } || "") && chunk.any? { |line| LIB === line } }.flat_map { |chunk| chunk }
+  end
+  Replaced.new(made.map(&.join("\n")).join("\n"), names)
+end
+
+def replaced(lines : Array(String), missing : Hash(String, String), names : Array(String)) : Array(String)
+  made = [] of String
+  index = 0
+  while index < lines.size
+    line = lines[index]
+    index += 1
+    found = DERIVED.match(line)
+    unless found && missing.has_key?(found[4])
+      made << line
+      next
+    end
+    pad = found[1]
+    while index < lines.size && lines[index].rstrip != "#{pad}end"
+      index += 1
+    end
+    index += 1
+    names << "#{found[3]} < #{found[4]}"
+    made << "#{pad}#{found[2]}" << "#{pad}  include HTTP::Handler" << ""
+    made << "#{pad}  def initialize(*given : *T) forall T" << "#{pad}    raise \"#{found[3]} iyi'ye çevrilmedi: #{missing[found[4]]}\"" << "#{pad}  end" << ""
+    made << "#{pad}  def call(context : HTTP::Server::Context)" << "#{pad}    call_next(context)" << "#{pad}  end" << "#{pad}end"
+  end
+  made
+end
+
+# `migrate`in açmadan bıraktığı `module Kemal ... end`: iyi'de iç modül olur ve kökü
+# gölgeler. *roots* projenin kök adları, *own* bu modülün kendi adı.
+pub def unwrapped(text : String, roots : Array(String), own : String) : String
+  made = [] of String
+  inner = [] of String
+  chunks(text.split("\n")).each do |chunk|
+    at = chunk.index { |line| !remark?(line) }
+    root = at ? chunk[at].partition("module ")[2].rstrip : ""
+    if at && chunk[at].starts_with?("module ") && roots.includes?(root) && chunk.size > at + 1
+      dedented(chunk[at + 1...-1]).each do |line|
+        inner << line
+        made << (OUTER === line ? "pub #{line}" : line)
+      end
+    else
+      chunk.each { |line| made << line }
+    end
+  end
+  text = made.join("\n")
+  roots.each do |root|
+    declared = inner.map { |line| (found = INNER.match(line)) ? found[1] : "" }.reject(&.empty?)
+    declared.each { |name| text = text.gsub(Regex.new("(^|[^A-Za-z0-9_:])#{root}::(#{name}\\b)"), "\\1\\2") }
+    text = in_code(text, Regex.new("(^|[^A-Za-z0-9_:])(#{root})\\.([a-z_][A-Za-z0-9_]*)")) do |name|
+      Regex.new("(^|\\n)(?:pub |private )?def (?:self\\.)?#{name}\\b").match(text).nil? ? nil : own
+    end
+  end
+  text
+end
+
+OUTER = Regex.new("^(?:abstract\\s+)?(?:class|struct|enum)\\s")
+INNER = Regex.new("^(?:abstract\\s+)?(?:class|struct|module|enum)\\s+([A-Z][A-Za-z0-9_]*)")
+
+# Kodda, yorum ve düz metin dışında, desenin ikinci grubunu bloğun verdiğiyle değiştirir.
+def in_code(text : String, pattern : Regex, & : String -> String?) : String
+  text.split("\n").map do |line|
+    at = 0
+    while found = pattern.match(mask(line), at)
+      at = found.end
+      if put = yield found[3]
+        line = line[0...found.begin(2)] + put + line[found.begin(2) + found[2].size..-1]
+        at += put.size - found[2].size
+      end
+      break if at >= line.bytesize
+    end
+    line
+  end.join("\n")
+end

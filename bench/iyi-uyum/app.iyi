@@ -1,0 +1,48 @@
+# Aynı uygulama, `convert`in kopyaladığı uyum paketinin handler zinciriyle.
+module app
+
+import std/http::{Request, Response, Server}
+import compat/http::{HTTPHandler, HTTPContext, link, answer}
+import std/socket::{IyiSocket}
+import std/router::{Router}
+import std/json::{JSON, serializable}
+
+struct Cevap
+  getter name : String
+  getter ok : Bool
+  getter sayi : Int32
+
+  def initialize(@name : String, @ok : Bool, @sayi : Int32)
+  end
+
+  derive serializable
+end
+
+router = Router.new
+router.handle("GET /{$}") { |req, params| Response.new(200, "Merhaba") }
+router.handle("GET /users/{id}") { |req, params| Response.new(200, "user " + params["id"]) }
+router.handle("GET /json") do |req, params|
+  Response.new(200, Cevap.new("iyi", true, 42).to_json, {"Content-Type" => "application/json"})
+end
+class Routes < HTTPHandler
+  def initialize(@router : Router)
+  end
+
+  def call(context : HTTPContext) : Error?
+    found = @router.call(context.request.raw)
+    context.response.status_code = found.status
+    context.response.content_type = found.header("Content-Type") || "text/html"
+    context.response.print found.body
+    nil
+  end
+end
+
+class Powered < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    context.response.headers["X-Powered-By"] = "Kemal"
+    call_next(context)
+  end
+end
+
+chain = link([Powered.new, Routes.new(router)] of HTTPHandler)
+Server.serve(IyiSocket.listen("127.0.0.1", 4003), workers: 1) { |req| answer(chain, req) }

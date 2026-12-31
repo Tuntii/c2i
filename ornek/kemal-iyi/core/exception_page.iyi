@@ -1,0 +1,21 @@
+module core/exception_page
+
+import std/html::{HTML}
+import compat/http::{HTTPContext}
+
+STYLE = "body{text-align:center;font-family:helvetica,arial;font-size:22px;color:#888;margin:20px}pre{text-align:left;font-size:14px;color:#fff;background-color:#222;line-height:1.5;padding:10px;border-radius:2px;overflow:auto}"
+
+pub def production_page : String
+  page "<h2>Kemal has encountered an error. (500)</h2><p>Something wrong with the server :(</p>"
+end
+
+# shortcut: Kemal'in exception_page shard'ı yok; yığın izi sunucunun
+# stderr'inde. İz sayfada istenirse std/debug'dan doldur.
+pub def development_page(context : HTTPContext, failure : Error) : String
+  request = context.request
+  page "<h2>#{HTML.escape(failure.message)}</h2><pre>#{HTML.escape(request.method)} #{HTML.escape(request.resource)}</pre>"
+end
+
+def page(body : String) : String
+  "<!DOCTYPE html><html><head><style>#{STYLE}</style></head><body>#{body}</body></html>"
+end

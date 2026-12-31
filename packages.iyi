@@ -1,0 +1,209 @@
+# Bağımlılıklar: `lib/`deki shard'ları da çevirmek için sırası ve adları.
+# `migrate` ad alanını dosyaya böler (`Radix::Tree` -> `radix/tree::Tree`);
+# tam adın hangi modülde kaldığı burada, shard'ın Crystal kaynağından bulunur.
+module packages
+
+import std/text
+import std/regex::{Regex}
+import std/file::{File}
+import std/dir::{Dir}
+import std/yaml::{YAML}
+import mask::{mask}
+import rules::{Rules}
+
+SPACE  = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(class|struct|module|enum|alias|record|annotation)\\s+([A-Z][A-Za-z0-9_:]*)")
+NAMED  = Regex.new("^(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(?:class|struct|enum|alias|record|trait)\\s+([A-Z][A-Za-z0-9_]*)")
+FIXED  = Regex.new("^(\\s*)(?:pub\\s+)?([A-Z][A-Z0-9_]*)\\s*=")
+ACTION = Regex.new("^pub\\s+def\\s+(?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)")
+HEAD   = Regex.new("^module\\s+(\\S+)")
+
+pub class Names
+  # `Radix::Tree` -> `radix/tree::Tree`
+  getter types : Hash(String, String)
+  # `Backtracer.parse` -> `backtracer/x`
+  getter calls : Hash(String, String)
+  # Bu paketin kendi modülleri: orada adlar zaten kısadır.
+  getter modules : Array(String)
+
+  def initialize
+    @types = {} of String => String
+    @calls = {} of String => String
+    @modules = [] of String
+  end
+end
+
+# Kendi iyi paketi bilinmeyen, `lib/`de duran bağımlılıklar; önce en dipteki.
+pub def packages(project : String, rules : Rules) : Array(String)
+  found = [] of String
+  gather(project, project, rules, found)
+  found
+end
+
+private def gather(project : String, shard : String, rules : Rules, found : Array(String)) : Nil
+  text = File.read?(File.join(shard, "shard.yml"))
+  return unless text.is_a?(String)
+  doc = YAML.parse?(text)
+  return unless doc
+  node = doc["dependencies"]?
+  table = node ? node.as_h? : nil
+  return unless table
+  table.each do |key, _|
+    name = key.as_s? || ""
+    next if found.includes?(name) || !(rules.shards[name]? || "").empty?
+    path = File.join(project, "lib/#{name}")
+    next unless File.directory?(File.join(path, "src"))
+    gather(project, path, rules, found)
+    found << name unless found.includes?(name)
+  end
+end
+
+# Çevrilmiş bir projenin adları, testlerin de kullandığı kısa halleriyle.
+pub def names_for_tests(source : String, written : String) : Names
+  found = names(source, written)
+  short = {} of String => String
+  found.types.each do |full, home|
+    rest = full.partition("::")[2]
+    while !rest.empty?
+      short[rest] = home
+      rest = rest.partition("::")[2]
+    end
+  end
+  calls = {} of String => String
+  twice = {} of String => Bool
+  found.calls.each do |full, home|
+    rest = full.partition("::")[2]
+    while !rest.empty?
+      twice[rest] = true if calls.has_key?(rest) && calls[rest] != home
+      calls[rest] = home
+      rest = rest.partition("::")[2]
+    end
+  end
+  calls.each { |name, home| found.calls[name] = home unless twice.has_key?(name) || found.calls.has_key?(name) }
+  short.each { |name, home| found.types[name] = home unless found.types.has_key?(name) }
+  found
+end
+
+pub def names(source : String, written : String) : Names
+  names = Names.new
+  types = {} of String => Array(String)
+  calls = {} of String => String
+  iyi_files(written).each do |path|
+    # Çıktının yanına konmuş testler projenin adları değildir.
+    next if path.ends_with?("_test.iyi")
+    text = File.read?(path)
+    next unless text.is_a?(String)
+    lines = mask(text).split("\n")
+    head = lines.index { |line| HEAD === line }
+    next unless head
+    found = HEAD.match(lines[head])
+    next unless found
+    name = found[1]
+    names.modules << name
+    lines.each do |line|
+      type = NAMED.match(line)
+      fixed = type ? nil : FIXED.match(line)
+      if type || (fixed && fixed[1].empty?)
+        key = type ? type[1] : fixed ? fixed[2] : ""
+        list = types[key]? || [] of String
+        list << name unless list.includes?(name)
+        types[key] = list
+      elsif action = ACTION.match(line)
+        calls[action[1]] = name
+      end
+    end
+  end
+  Dir.glob("#{source.gsub("\\", "/")}/**/*.cr").sorted.each do |path|
+    text = File.read?(path)
+    next unless text.is_a?(String)
+    spaces(text).each do |full, kind|
+      last = full.rpartition("::")[2]
+      if kind == "module"
+        # `clash` bir işlevi yeniden adlandırdıysa tam adı oraya gider.
+        calls.each do |action, name|
+          fresh = apart_name(full, action)
+          moved = calls[fresh]?
+          names.calls["#{full}.#{action}"] = moved ? "#{moved}::#{fresh}" : "#{name}::#{action}"
+        end
+      elsif (homes = types[last]?) && homes.size == 1
+        names.types[full] = "#{homes[0]}::#{last}"
+      end
+    end
+  end
+  names
+end
+
+# `Backtracer::Frame::Parser`, `parse` -> `frame_parser_parse`
+pub def apart_name(full : String, name : String) : String
+  parts = full.split("::")
+  parts = parts[parts.size - 2..-1] if parts.size > 2
+  "#{parts.map(&.downcase).join("_")}_#{name}"
+end
+
+# Kaynaktaki her türün tam adı ve ne olduğu; girintiden.
+pub def spaces(text : String) : Hash(String, String)
+  found = {} of String => String
+  open = [] of Tuple(Int32, String)
+  mask(text).split("\n").each do |line|
+    next if line.strip.empty?
+    depth = line.size - line.lstrip.size
+    while !open.empty? && open[-1][0] >= depth
+      open.pop
+    end
+    # `Radix::VERSION`
+    if (fixed = FIXED.match(line)) && !open.empty?
+      found["#{open[-1][1]}::#{fixed[2]}"] = "constant"
+    end
+    next unless made = SPACE.match(line)
+    full = open.empty? ? made[2] : "#{open[-1][1]}::#{made[2]}"
+    found[full] = made[1]
+    open << {depth, full}
+  end
+  found
+end
+
+# `exception_page` modülünde `Styles`, `exception_page/styles` modülüdür, içindeki
+# sınıf değil: `Styles::Styles` yazılır.
+# *exports*: modül -> dışa açtığı türler.
+pub def with_namesakes(text : String, exports : Hash(String, Array(String))) : String
+  code = mask(text)
+  head = code.split("\n").find { |line| HEAD === line }
+  return text unless head && (own = HEAD.match(head))
+  exports.each do |name, list|
+    folder, _, last = name.rpartition("/")
+    last = last.split("_").map(&.capitalize).join("")
+    next unless folder == own[1] && list.includes?(last)
+    used = Regex.new("(?:^|[^A-Za-z0-9_:])(#{last})(?:[^A-Za-z0-9_:]|$)", Regex::Options::MULTILINE)
+    at = 0
+    while found = used.match(mask(text), at)
+      at = found.end(1)
+      text = text[0...at] + "::#{last}" + text[at..-1]
+      at += last.size + 2
+    end
+  end
+  text
+end
+
+# Klasördeki her modülün dışa açtığı türler.
+pub def exports(folder : String) : Hash(String, Array(String))
+  found = {} of String => Array(String)
+  iyi_files(folder).each do |path|
+    text = File.read?(path)
+    next unless text.is_a?(String)
+    lines = mask(text).split("\n")
+    head = lines.find { |line| HEAD === line }
+    next unless head && (named = HEAD.match(head))
+    list = [] of String
+    lines.each do |line|
+      if line.starts_with?("pub ") && (type = NAMED.match(line))
+        list << type[1]
+      end
+    end
+    found[named[1]] = list
+  end
+  found
+end
+
+pub def iyi_files(folder : String) : Array(String)
+  root = folder.gsub("\\", "/")
+  Dir.glob("#{root}/**/*.iyi").sorted.reject { |path| path.gsub("\\", "/").starts_with?("#{root}/lib/") || path.ends_with?("/crystal_shards.iyi") }
+end

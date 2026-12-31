@@ -1,0 +1,280 @@
+# Derleyicinin söylediği, anlamı kesin düzeltmeleri uygular. `iyi fix` bunun
+# için kullanılmaz: benzer ad önerir (`tap` -> `map`) ve kod sessizce değişir.
+module mend
+
+import std/text
+import std/regex::{Regex}
+import std/file::{File}
+import std/json::{JSON, Any}
+import std/process::{Process, ProcessResult}
+import mask::{mask}
+
+COMES = Regex.new("`import ([a-z_0-9/]+)::\\{([A-Za-z0-9_]+)\\}`")
+STRAY = Regex.new("^`Std::([A-Z][A-Za-z]*)` is not imported here")
+PUTS  = Regex.new("`import ([a-z_0-9/]+)` puts it")
+LONE  = Regex.new("^'(\\\\.|[^'\\\\])'")
+
+# Crystal kurulu makinede bu ayar iyi'ye kendi kütüphanesi yerine Crystal'inkini aratır.
+PLAIN = {"CRYSTAL_PATH" => nil} of String => String?
+
+# Modülün kalan ilk hatası; nil: derleniyor. `edits` yapılan düzeltmeleri sayar.
+pub def mend(iyi : String, into : String, name : String, edits : Array(String)) : String?
+  60.times do
+    asked = Process.run(iyi, ["check", "-f", "json", name], chdir: into, env: PLAIN)
+    return asked.message unless asked.is_a?(ProcessResult)
+    if asked.success?
+      return nil unless settled?(into, name)
+      next
+    end
+    break unless fixed?(into, asked.stdout + asked.stderr, edits)
+  end
+  # Soru dururken bakılır: silinince ilk hata yine "dönüş tipi yok" olurdu.
+  result = Process.run(iyi, ["check", "--no-color", name], chdir: into, env: PLAIN)
+  unask(into, name)
+  return result.message unless result.is_a?(ProcessResult)
+  result.success? ? nil : (result.stderr + result.stdout).strip
+end
+
+private def fixed?(into : String, said : String, edits : Array(String)) : Bool
+  at = said.index("[{")
+  return false unless at
+  list = JSON.parse?(said[at..-1])
+  return false unless list
+  errors = list.as_a? || [] of Any
+  root = into.gsub("\\", "/")
+  done = false
+  errors.each do |error|
+    path = (error["file"].as_s? || "").gsub("\\", "/")
+    message = error["message"].as_s? || ""
+    line = (error["line"].as_i? || 0).to_i
+    column = (error["column"].as_i? || 0).to_i
+    # Uyum paketi ve kütüphane bizim değil.
+    spot = path.index("#{root.rpartition("/")[2]}/")
+    next if spot.nil? || path.includes?("/compat/") || path.includes?("/share/iyi/")
+    text = File.read?(path)
+    next unless text.is_a?(String)
+    made = message.includes?("to be String, not Char") ? as_string(text, line, column) : nil
+    if made.nil? && (hint = COMES.match(message))
+      made = with_import(text, hint[1], hint[2])
+    end
+    if made.nil? && (hint = PUTS.match(message))
+      made = with_import(text, hint[1])
+    end
+    if made.nil? && message.includes?("can't restrict Tuple(") && message.includes?("to Array(")
+      made = as_array(text, line)
+    end
+    if made.nil? && GIVEN.match(message)
+      made = given_array(text, line, column)
+    end
+    if made.nil? && (hint = STRAY.match(message))
+      made = with_import(text, "std/#{hint[1].downcase}")
+    end
+    if made.nil? && message.includes?("is exported and does not say what it returns")
+      made = with_return(text, line) || asking_all(text, line)
+    end
+    if made.nil? && message.includes?("is exported and does not say what `")
+      made = unexported(text, line)
+    end
+    if made.nil? && (told = TOLD.match(message))
+      made = told_return(text, line, told[1])
+    end
+    next if made.nil? || made == text
+    File.write(path, made)
+    edits << "#{path}:#{line}"
+    done = true
+    # Satırlar kaydı: aynı turda bu dosyanın başka hatasına güvenilmez.
+    break
+  end
+  done
+end
+
+# `'x'` -> `"x"`
+pub def as_string(text : String, line : Int32, column : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size
+  row = lines[line - 1]
+  return nil if column < 1 || column > row.size
+  found = LONE.match(row[column - 1..-1])
+  return nil unless found
+  inside = found[1] == "\"" ? "\\\"" : found[1] == "\\'" ? "'" : found[1]
+  lines[line - 1] = row[0...column - 1] + "\"#{inside}\"" + row[column - 1 + found[0].size..-1]
+  lines.join("\n")
+end
+
+TUPLED = Regex.new("(: Array\\([^)]*\\) = [A-Z][A-Za-z0-9_:]*)")
+
+# Crystal'in `Enumerable(T)` parametresi Array olarak yazıldı; Tuple varsayılanı da olur.
+pub def as_array(text : String, line : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size || TUPLED.match(lines[line - 1]).nil?
+  lines[line - 1] = lines[line - 1].gsub(TUPLED, "\\1.to_a")
+  lines.join("\n")
+end
+
+GIVEN = Regex.new("to be Array\\(.*, not Tuple\\(")
+
+# Verilen `{"a", "b"}` -> `{"a", "b"}.to_a`. Sütun çağrının ilk satırındadır.
+pub def given_array(text : String, line : Int32, column : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size
+  row = lines[line - 1]
+  code = mask(row)
+  at = column - 1
+  return nil if at < 0 || at >= code.bytesize || code[at] != '{'
+  depth = 0
+  while at < code.bytesize
+    depth += 1 if code[at] == '{'
+    depth -= 1 if code[at] == '}'
+    at += 1
+    break if depth == 0
+  end
+  return nil if depth != 0
+  lines[line - 1] = "#{row[0...at]}.to_a#{row[at..-1]}"
+  lines.join("\n")
+end
+
+TOLD = Regex.new("must return NoReturn but it is returning (.+)")
+MARK = " # c2i"
+
+# İmzanın bittiği satır (parantez alt satırlarda kapanabilir) ve orada tipin yeri.
+def signature_end(lines : Array(String), line : Int32) : Int32
+  depth = 0
+  at = line - 1
+  while at < lines.size
+    mask(lines[at]).each_char do |c|
+      depth += 1 if c == '('
+      depth -= 1 if c == ')'
+    end
+    return at if depth <= 0
+    at += 1
+  end
+  line - 1
+end
+
+# `def x(a : V) forall V` -> `def x(a : V) : T forall V`
+def typed(line : String, type : String) : String
+  ends = mask(line).rstrip.size
+  head, mark, rest = line[0...ends].partition(" forall ")
+  "#{head} : #{type}#{mark}#{rest}#{line[ends..-1].rstrip}"
+end
+
+# Dönüş tipi belli değilse derleyiciye sorulur: yanlış bir tip yazılır, o da
+# doğrusunu söyler.
+pub def asking_return(text : String, line : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size || !(DEF_LINE === lines[line - 1])
+  at = signature_end(lines, line)
+  lines[at] = typed(lines[at], "NoReturn") + MARK
+  lines.join("\n")
+end
+
+# Parametresinin tipi bilinmeyen def dışa açılamaz.
+pub def unexported(text : String, line : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size || !lines[line - 1].starts_with?("pub def ")
+  lines[line - 1] = lines[line - 1][4..-1]
+  lines.join("\n")
+end
+
+# Derleyici tipsiz imzaları tek tek söyler; hepsi birden sorulur.
+pub def asking_all(text : String, line : Int32) : String?
+  made = asking_return(text, line)
+  return nil unless made
+  lines = made.split("\n")
+  index = 0
+  while index < lines.size
+    if lines[index].starts_with?("pub def ")
+      ends = signature_end(lines, index + 1)
+      bare = ANSWERED === mask(lines[ends]).rstrip.partition(" forall ")[0]
+      made = with_return(made, index + 1) || asking_return(made, index + 1) || made unless bare
+    end
+    index += 1
+  end
+  made
+end
+
+pub def told_return(text : String, line : Int32, type : String) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size || !lines[line - 1].ends_with?(MARK)
+  head = lines.find { |one| one.starts_with?("module ") } || ""
+  own = head.partition(" ")[2].strip.split("/").map { |part| part.split("_").map(&.capitalize).join("") }.join("::")
+  type = type.strip.partition("\n")[0]
+  type = type[1...-1] if type.starts_with?("(") && type.ends_with?(")")
+  # Projenin adı başta durur: `Uygulama::Modul::Tur`.
+  if at = type.index("#{own}::")
+    type = type.gsub("#{type[0...at]}#{own}::", "") if type[0...at].empty? || type[0...at].ends_with?("::")
+  end
+  lines[line - 1] = lines[line - 1].chomp(MARK).sub(" : NoReturn", " : #{type.gsub("+", "")}")
+  lines.join("\n")
+end
+
+# Hiç çağrılmayan def'in tipini derleyici de bilmez. `Nil` yazılır: değerini
+# kullanan yer derlenmez, sessizce yanlış çalışmaz.
+def settled?(into : String, name : String) : Bool
+  path = File.join(into, name)
+  text = File.read?(path)
+  return false unless text.is_a?(String) && text.includes?(MARK)
+  File.write(path, answered(text))
+  true
+end
+
+# İşaret satırın sonundadır, araya `forall T` girebilir.
+pub def answered(text : String) : String
+  text.split("\n").map { |line| line.ends_with?(MARK) ? line.chomp(MARK).sub(" : NoReturn", " : Nil") : line }.join("\n")
+end
+
+# Cevapsız kalan soru kodda kalmaz.
+def unask(into : String, name : String) : Nil
+  path = File.join(into, name)
+  text = File.read?(path)
+  return unless text.is_a?(String) && text.includes?(MARK)
+  File.write(path, text.split("\n").map { |line| line.ends_with?(MARK) ? line.chomp(MARK).sub(" : NoReturn", "") : line }.join("\n"))
+end
+
+INSTANCE = Regex.new("^([A-Z][A-Za-z0-9_:]*)::INSTANCE$")
+ANSWERED = Regex.new("(\\)|^pub def [^(\\s]+) : [^)]+(\\(.*\\)[^)]*)?$")
+DEF_LINE = Regex.new("^\\s*(?:pub\\s+)?def\\s+\\S.*$")
+
+# Dışa açık def'in dönüş tipi, yalnız son satırı kuşku bırakmıyorsa.
+pub def with_return(text : String, line : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size || !(DEF_LINE === lines[line - 1])
+  depth = lines[line - 1].size - lines[line - 1].lstrip.size
+  ends = signature_end(lines, line)
+  line = ends + 1
+  stop = line
+  while stop < lines.size && lines[stop] != "#{" " * depth}end"
+    stop += 1
+  end
+  return nil if stop >= lines.size
+  body = lines[line...stop].select { |one| !one.strip.empty? && one.size - one.lstrip.size == depth + 2 }
+  return nil if body.empty? || lines[line...stop].any? { |one| one.includes?("return ") }
+  last = body[-1].strip
+  type = if last.starts_with?("yield ")
+           "Nil"
+         elsif last == "true" || last == "false"
+           "Bool"
+         elsif last.starts_with?("\"") || (body.size == 1 && last.starts_with?("<<-"))
+           "String"
+         elsif found = INSTANCE.match(last)
+           found[1]
+         end
+  return nil unless type
+  lines[ends] = typed(lines[ends], type)
+  lines.join("\n")
+end
+
+pub def with_import(text : String, from : String, name : String? = nil) : String
+  lines = text.split("\n")
+  return text if name.nil? && lines.includes?("import #{from}")
+  lines.each_with_index do |line, index|
+    next unless name && line.starts_with?("import #{from}::{")
+    names = line.partition("{")[2].partition("}")[0].split(",").map(&.strip)
+    return text if names.includes?(name)
+    names << name
+    lines[index] = "import #{from}::{#{names.sorted.join(", ")}}"
+    return lines.join("\n")
+  end
+  head = lines.index { |line| line.starts_with?("module ") } || -1
+  (lines[0..head] + (head < 0 ? [] of String : [""]) + [name ? "import #{from}::{#{name}}" : "import #{from}"] + lines[head + 1..-1]).join("\n")
+end

@@ -1,0 +1,393 @@
+# `raise` / `rescue` / `ensure` -> `compat/exceptions`: `throw`, `attempt`, `defer`.
+# Satır ve girinti üstünde yürür; Crystal'in biçimleyicisinden geçmiş kod ister.
+# Çeviremediği `rescue` olduğu gibi kalır, kurallar onu engel diye listeler.
+module exceptions
+
+import std/text
+import std/regex::{Regex}
+import mask::{mask}
+
+CLAUSE  = Regex.new("^\\s*(?:rescue|ensure)\\b")
+CAUGHT  = Regex.new("^\\s*rescue(?:\\s+([a-z_][A-Za-z0-9_]*))?(?:\\s*:)?\\s*([A-Z].*?)?\\s*$")
+RAISE   = Regex.new("(^|[^A-Za-z0-9_.:@])raise(?:\\s|\\()")
+RAISED  = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise\\s+([A-Z@:]|[a-z_][A-Za-z0-9_]*(?:\\s+(?:if|unless)\\s|\\s*$))")
+TEXT    = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise(\\s+)\"")
+TRAILER = Regex.new("^(\\s*)(?:(@?[a-z_][A-Za-z0-9_]*)\\s*=\\s*)?(.+?)\\s+rescue\\s+(.+?)\\s*$")
+LEAVES  = Regex.new("^(?:return|next|break|raise|throw)\\b")
+DEF     = Regex.new("^\\s*(?:pub\\s+|private\\s+|protected\\s+)*def\\s+([a-z_][A-Za-z0-9_]*[?!]?)(?:\\((.*)\\))?(\\s*:\\s*.+?)?\\s*$")
+PARAM   = Regex.new("^([a-z_][A-Za-z0-9_]*)\\s*(?::[^=]*)?(?:=.*)?$")
+RETURN  = Regex.new("(^|[^A-Za-z0-9_.:@])return\\b")
+OPENS   = Regex.new("(?:\\bdo(?:\\s*\\|[^|]*\\|)?|\\{(?:\\s*\\|[^|]*\\|)?)\\s*$")
+DO      = Regex.new("\\bdo(?:\\s*\\|[^|]*\\|)?$")
+BARRED  = Regex.new("(^|[^A-Za-z0-9_.:@])(?:yield|super|previous_def)\\b")
+LOOPS   = Regex.new("^\\s*(?:next|break)\\b")
+
+# İyi'nin kendi kütüphanesinin panic'i de yakalansın diye `Foreign` eklenen türler.
+LIBRARY = ["IO::", "File::", "JSON::", "YAML::", "HTTP::FormData::", "MIME::", "URI::", "Time::", "Socket::",
+           "ArgumentError", "IndexError", "KeyError", "OverflowError", "TypeCastError"]
+
+pub struct Rewritten
+  getter text : String
+  getter edits : Int32
+
+  def initialize(@text : String, @edits : Int32)
+  end
+end
+
+pub def exceptions(text : String) : Rewritten
+  lines = text.split("\n")
+  edits = 0
+  number = 0
+  skipped = [] of String
+  loop do
+    codes = mask(lines.join("\n")).split("\n")
+    # En içteki önce: dıştaki yazılırken içinde `rescue` kalmamış olur.
+    at = -1
+    codes.each_with_index do |code, index|
+      next unless CLAUSE === code
+      next if skipped.includes?("#{index}:#{lines[index]}")
+      at = index if at < 0 || indent(code) > indent(codes[at])
+    end
+    break if at < 0
+    number += 1
+    if made = block(lines, codes, at, number)
+      # Satır sayısı değişince eski atlananların yeri de kayar.
+      moved = made.size - lines.size
+      skipped = skipped.map do |seen|
+        row = seen.partition(":")
+        old = row[0].to_i
+        old > at ? "#{old + moved}:#{row[2]}" : seen
+      end
+      lines = made
+      edits += 1
+    else
+      skipped << "#{at}:#{lines[at]}"
+    end
+  end
+  codes = mask(lines.join("\n")).split("\n")
+  body = [] of String
+  lines.each_with_index do |line, index|
+    if trailing = trailer(line, codes[index], number)
+      number += 1
+      edits += 1
+      trailing.each { |one| body << one }
+    else
+      body << line
+    end
+  end
+  body = body.map do |line|
+    changed = throws(line)
+    edits += 1 if changed != line
+    changed
+  end
+  Rewritten.new(body.join("\n"), edits)
+end
+
+def indent(line : String) : Int32
+  line.size - line.lstrip.size
+end
+
+# `raise X.new`, `raise ex` ve `raise "metin"`. Bir değer bekleyen `raise`e dokunulmaz.
+def throws(line : String) : String
+  code = mask(line)
+  if found = RAISED.match(code)
+    at = found.begin + found[1].size
+    return line[0...at] + "throw" + line[at + 5..-1]
+  end
+  return line unless RAISE === code
+  found = TEXT.match(line)
+  return line unless found
+  at = found.begin + found[1].size
+  from = at + 5 + found[2].size
+  stop = from + 1
+  # Dizenin kapanışı: maskede de tırnaktır, içindeki `#{}` hariç.
+  depth = 0
+  while stop < line.bytesize
+    break if code[stop] == '"' && depth == 0
+    depth += 1 if line[stop - 1] == '#' && line[stop] == '{'
+    depth -= 1 if depth > 0 && code[stop] == '}'
+    stop += 1
+  end
+  return line if stop >= line.bytesize
+  line[0...at] + "throw Exception.new(" + line[from..stop] + ")" + line[stop + 1..-1]
+end
+
+# `x = y rescue z`
+def trailer(line : String, code : String, number : Int32) : Array(String)?
+  return nil if CLAUSE === code
+  found = TRAILER.match(code)
+  return nil unless found
+  pad = found[1]
+  name = found[2]? || "rescued#{number + 1}"
+  other = line[found.begin(4), found[4].size]
+  made = ["#{pad}#{name} = attempt { #{line[found.begin(3), found[3].size]} }"]
+  made << (LEAVES === found[4] ? "#{pad}#{other} if #{name}.is_a?(Exception)" : "#{pad}#{name} = #{other} if #{name}.is_a?(Exception)")
+  made << "#{pad}#{name}" unless found[2]?
+  made
+end
+
+# `at`taki `rescue`/`ensure`nin bloğu, yeni satırlarla. nil: çevrilemedi.
+def block(lines : Array(String), codes : Array(String), at : Int32, number : Int32) : Array(String)?
+  depth = indent(codes[at])
+  top = at - 1
+  while top >= 0
+    code = codes[top]
+    if !code.strip.empty? && indent(code) <= depth && !code.lstrip.starts_with?(")") && !code.lstrip.starts_with?("{%")
+      break
+    end
+    top -= 1
+  end
+  return nil if top < 0 || indent(codes[top]) != depth
+  opener = codes[top].strip
+  whole = DEF.match(codes[top])
+  # `do ... ensure ... end`: blok da `begin` gibidir, değeri son satırıdır.
+  blocky = whole.nil? && !(DO.match(opener).nil?)
+  plain = blocky || opener == "begin" || opener.ends_with?("= begin") || opener.ends_with?("|| begin")
+  opening = top
+  if whole.nil? && !plain
+    # Birden çok satıra yazılmış `def`.
+    return nil unless opener.includes?("def ") && opener.ends_with?("(")
+    opening = top + 1
+    while !codes[opening].lstrip.starts_with?(")")
+      opening += 1
+    end
+  end
+  bottom = at
+  while bottom < codes.size && !(indent(codes[bottom]) == depth && codes[bottom].strip.partition(" ")[0].partition(".")[0] == "end")
+    bottom += 1
+  end
+  return nil if bottom >= codes.size
+
+  body = [] of String
+  body_codes = [] of String
+  clauses = [] of Tuple(String, Array(String))
+  other : Array(String)? = nil
+  last : Array(String)? = nil
+  part = body
+  index = opening + 1
+  while index < bottom
+    code = codes[index]
+    if indent(code) == depth && !code.strip.empty?
+      word = code.strip.partition(" ")[0]
+      if word == "rescue"
+        part = [] of String
+        clauses << {code, part}
+        index += 1
+        next
+      elsif word == "else"
+        part = [] of String
+        other = part
+        index += 1
+        next
+      elsif word == "ensure"
+        part = [] of String
+        last = part
+        index += 1
+        next
+      end
+    end
+    body_codes << code if clauses.empty? && other.nil? && last.nil?
+    part << lines[index]
+    index += 1
+  end
+
+  pad = " " * depth
+  made = lines[0..opening]
+  leaves = body_codes.any? { |code| RETURN === code }
+  is_def = !plain
+  if finish = last
+    return nil if finish.any? { |line| RETURN === mask(line) }
+    if is_def
+      # `ensure` def'in sonunda, `defer` def'ten çıkarken: aynı an.
+      if finish.reject { |line| line.strip.empty? || line.lstrip.starts_with?("#") }.size == 1 && !finish.any? { |line| mask(line).includes?(" = ") || mask(line).includes?("= ") }
+        finish.each { |line| made << (line.strip.empty? || line.lstrip.starts_with?("#") ? line : "#{pad}  defer #{line.strip}") }
+      else
+        made << "#{pad}  finish#{number} = -> {"
+        finish.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
+        made << "#{pad}    nil"
+        made << "#{pad}  }"
+        made << "#{pad}  defer finish#{number}.call"
+      end
+    elsif leaves || body_codes.any? { |code| BARRED === code || (blocky && LOOPS === code) }
+      # `begin ... ensure` içinden `return`: blok bir def olmadan yazılamaz.
+      return nil
+    end
+  end
+  if clauses.empty?
+    if is_def
+      body.each { |line| made << line }
+    else
+      ending = last || [] of String
+      told = mask(ending.join("\n"))
+      # Gövdede doğan değişkeni `ensure` göremez; blok içinde tipi de daralmaz: kopyası dışarı çıkar.
+      born_in(body_codes).each do |one|
+        next if Regex.new("(^|[^A-Za-z0-9_.:@])#{one}\\b").match(told).nil? || known?(codes, top, opening, one)
+        made << "#{pad}  #{one}#{number} = nil"
+        body = kept(body, one, "#{one}#{number}")
+        ending = ending.map { |line| line.gsub(Regex.new("(^|[^A-Za-z0-9_.:@])#{one}\\b"), "\\1#{one}#{number}") }
+      end
+      made << "#{pad}  rescued#{number} = attempt do"
+      body.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
+      # Testin değeri kullanılmaz; sonda dönen hata nesnesi fırlatılmış sanılmasın.
+      # shortcut: başka blokta hata nesnesi döndüren gövde yine fırlatır, `attempt` ikisini ayırınca kalkar.
+      made << "#{pad}    nil" if lines[opening].starts_with?("test ")
+      made << "#{pad}  end"
+      ending.each { |line| made << line }
+      made << "#{pad}  throw rescued#{number} if rescued#{number}.is_a?(Exception)"
+      made << "#{pad}  rescued#{number}"
+    end
+    return made + lines[bottom..-1]
+  end
+  return nil if !is_def && last
+
+  name = "rescued#{number}"
+  barred = body_codes.any? { |code| BARRED === code || (code.strip.starts_with?("next") && LOOPS === code && indent(code) == depth + 2) }
+  apart = [] of String
+  # Gövde bir blok olur: içinde doğan değişkeni `rescue` göremez.
+  told = clauses.map { |clause| mask(clause[1].join("\n")) }.join("\n")
+  born = born_in(body_codes).select { |one| !Regex.new("(^|[^A-Za-z0-9_.:@])#{one}\\b(?:[^:=]|$)").match(told).nil? && !known?(codes, top, opening, one) }
+  if (leaves && nested_return?(body_codes)) || barred
+    # Blokta `return`, `yield` ve `super` yazılamaz; gövde kendi def'ine çıkar.
+    return nil if barred || !whole || !born.empty?
+    called = whole[1]
+    given = [] of String
+    params = whole[2]? || ""
+    split(params).each do |one|
+      param = PARAM.match(one.strip)
+      return nil unless param
+      given << param[1]
+    end
+    tail = called.ends_with?("?") ? "?" : ""
+    inner = "#{called.chomp("?")}_body#{number}#{tail}"
+    apart << ""
+    apart << "#{pad}private def #{inner}#{params.empty? ? "" : "(#{lines[top][whole.begin(2), params.size]})"}#{whole[3]? || ""}"
+    body.each { |line| apart << line }
+    apart << "#{pad}end"
+    made << "#{pad}  #{name} = attempt { #{inner}#{given.empty? ? "" : "(#{given.join(", ")})"} }"
+  else
+    return nil if leaves && !is_def
+    born.each { |one| made << "#{pad}  #{one} = nil" }
+    made << "#{pad}  #{name} = attempt do"
+    body.each_with_index do |line, row|
+      line = with_next(line) if leaves
+      made << (line.strip.empty? ? line : "  #{line}")
+    end
+    made << "#{pad}  end"
+  end
+  made << "#{pad}  case #{name}"
+  whole_net = false
+  foreign = -1
+  clauses.each_with_index do |clause, index|
+    foreign = index if LIBRARY.any? { |one| clause[0].includes?(" #{one}") }
+  end
+  clauses.each_with_index do |clause, index|
+    header = CAUGHT.match(clause[0])
+    return nil unless header
+    kinds = (header[2]? || "Exception").split("|").map(&.strip)
+    whole_net = true if kinds.includes?("Exception")
+    # Bir panic tek dala düşer: kütüphane hatası bekleyen son dala.
+    kinds << "Foreign" if index == foreign
+    made << "#{pad}  when #{kinds.join(", ")}"
+    made << "#{pad}    #{header[1]} = #{name}" if header[1]?
+    clause[1].each { |line| made << (line.strip.empty? ? line : "  #{line}") }
+  end
+  unless whole_net
+    made << "#{pad}  when Exception"
+    made << "#{pad}    throw #{name}"
+  end
+  made << "#{pad}  else"
+  if rest = other
+    rest.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
+  else
+    made << "#{pad}    #{name}"
+  end
+  made << "#{pad}  end"
+  made + [lines[bottom]] + apart + lines[bottom + 1..-1]
+end
+
+BORN = Regex.new("^\\s*([a-z_][A-Za-z0-9_]*)\\s*(?:\\|\\||[-+*])?=(?:[^=~>]|$)")
+
+# Her `ad = ...` deyiminden sonra `kopya = ad`.
+def kept(lines : Array(String), name : String, copy : String) : Array(String)
+  made = [] of String
+  depth = -1
+  lines.each do |line|
+    code = mask(line).strip
+    if depth >= 0 && !code.empty? && indent(line) <= depth && !")]}".includes?(code[0, 1]) && code != "end" && !code.starts_with?("end.")
+      made << "#{" " * depth}#{copy} = #{name}"
+      depth = -1
+    end
+    made << line
+    found = BORN.match(mask(line))
+    depth = indent(line) if found && found[1] == name
+  end
+  made << "#{" " * depth}#{copy} = #{name}" if depth >= 0
+  made
+end
+
+def born_in(codes : Array(String)) : Array(String)
+  names = [] of String
+  codes.each do |code|
+    if found = BORN.match(code)
+      names << found[1] unless names.includes?(found[1])
+    end
+  end
+  names
+end
+
+# *name*, `top`tan önce aynı def'te ya da onun parametrelerinde geçiyor mu?
+def known?(codes : Array(String), top : Int32, opening : Int32, name : String) : Bool
+  word = Regex.new("(^|[^A-Za-z0-9_.:@])#{name}\\b")
+  at = opening
+  while at >= 0
+    return true if word.match(codes[at])
+    # Def'in ya da dosya düzeyindeki bloğun (`test ... do`) üstü başka kapsamdır.
+    return false if at <= top && (codes[at].includes?("def ") || (indent(codes[at]) == 0 && !codes[at].blank?))
+    at -= 1
+  end
+  false
+end
+
+# `return` iç içe bir bloğun içindeyse `next` yalnız o bloktan çıkar.
+def nested_return?(codes : Array(String)) : Bool
+  open = [] of Int32
+  codes.each do |code|
+    next if code.strip.empty?
+    depth = indent(code)
+    while !open.empty? && depth <= open[-1]
+      open.pop
+    end
+    return true if RETURN === code && !open.empty?
+    return true if RETURN === code && (code.includes?(" { ") || code.includes?("{ |"))
+    open << depth if OPENS === code
+  end
+  false
+end
+
+def with_next(line : String) : String
+  code = mask(line)
+  while found = RETURN.match(code)
+    at = found.begin + found[1].size
+    line = line[0...at] + "next" + line[at + 6..-1]
+    code = mask(line)
+  end
+  line
+end
+
+# Parametreler, parantez içindeki virgüllere takılmadan.
+def split(params : String) : Array(String)
+  parts = [] of String
+  depth = 0
+  from = 0
+  params.size.times do |index|
+    char = params[index]
+    depth += 1 if "([{".includes?(char.to_s)
+    depth -= 1 if ")]}".includes?(char.to_s)
+    if char == ',' && depth == 0
+      parts << params[from...index]
+      from = index + 1
+    end
+  end
+  parts << params[from..-1] unless params[from..-1].strip.empty?
+  parts
+end

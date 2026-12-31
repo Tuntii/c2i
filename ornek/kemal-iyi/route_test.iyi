@@ -1,0 +1,47 @@
+module route_test
+
+import compat/http::{HTTPRequest}
+
+import kemal::*
+import spec_helper::*
+
+test "matches the correct route" do
+  before_each
+  get "/route1" do
+    "Route 1"
+  end
+  get "/route2" do
+    "Route 2"
+  end
+  request = HTTPRequest.new("GET", "/route2")
+  client_response = call_request_on_app(request)
+  assert_eq("Route 2", client_response.body)
+end
+
+test "doesn't allow a route declaration start without /" do
+  before_each
+  assert_panics "Route declaration get \"route\" needs to start with '/', should be get \"/route\"" do
+    get "route" do
+      "Route 1"
+    end
+  end
+end
+
+test "matches a QUERY route" do
+  before_each
+  query "/search" do
+    "QUERY search"
+  end
+  request = HTTPRequest.new("QUERY", "/search")
+  client_response = call_request_on_app(request)
+  assert_eq("QUERY search", client_response.body)
+end
+
+test "doesn't allow a QUERY route declaration start without /" do
+  before_each
+  assert_panics "Route declaration query \"route\" needs to start with '/', should be query \"/route\"" do
+    query "route" do
+      "Route 1"
+    end
+  end
+end

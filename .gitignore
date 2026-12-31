@@ -1,0 +1,8 @@
+.build/
+*.exe
+/c2i
+lib/
+.claude/
+__pycache__/
+*.pdb
+CLAUDE.md

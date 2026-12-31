@@ -1,0 +1,97 @@
+module config_test
+
+import core/config::{Config}
+import core/route_table::{RouteTable}
+
+import compat/http::{HTTPContext, HTTPHandler}
+import kemal::*
+import spec_helper::*
+
+class CustomTestHandler < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    context.response << "Kemal"
+    call_next(context)
+  end
+end
+
+test "sets default port to 3000" do
+  before_each
+  assert_eq(3000, Config.new.port)
+end
+
+test "sets default environment to development" do
+  before_each
+  assert_eq("development", Config.new.env)
+end
+
+test "sets environment to production" do
+  before_each
+  config = Kemal.config
+  config.env = "production"
+  assert_eq("production", config.env)
+end
+
+test "shows exceptions only in development unless told otherwise" do
+  before_each
+  config = Kemal.config
+  config.env = "development"
+  assert(config.show_exceptions? == true)
+
+  config.env = "staging"
+  assert(config.show_exceptions? == false)
+
+  config.show_exceptions = true
+  assert(config.show_exceptions? == true)
+
+  config.env = "development"
+  config.show_exceptions = false
+  assert(config.show_exceptions? == false)
+end
+
+test "sets default powered_by_header to false" do
+  before_each
+  assert(Config.new.powered_by_header == false)
+end
+
+test "applies the configured cache capacity to the application router" do
+  before_each
+  table = RouteTable::INSTANCE
+  get("/items/:id") { "item" }
+  Kemal.config.max_route_cache_size = 2
+  3.times { |i| table.lookup("GET", "/items/#{i}"); table.lookup("GET", "/items/#{i}") }
+  assert_eq(2, table.cached)
+
+  Kemal.config.max_route_cache_size = 0
+  assert_eq("1", table.lookup("GET", "/items/1").params["id"])
+  assert_eq(0, table.cached)
+end
+
+test "sets host binding" do
+  before_each
+  config = Kemal.config
+  config.host_binding = "127.0.0.1"
+  assert_eq("127.0.0.1", config.host_binding)
+end
+
+test "adds a custom handler" do
+  before_each
+  config = Kemal.config
+  config.add_handler CustomTestHandler.new
+  setup
+  # Init, hata sayfaları, bu, rota. Filtre yok, HEAD ve WebSocket katmanı yok.
+  assert_eq(4, config.handlers.size)
+end
+
+test "waits up to 30 seconds for in-flight requests on shutdown by default" do
+  before_each
+  assert_eq(30000, Config.new.shutdown_timeout_ms)
+end
+
+test "sets application name" do
+  before_each
+  config = Kemal.config
+  assert_eq("Kemal", config.app_name)
+  config.app_name = "testapp"
+  assert_eq("testapp", config.app_name)
+end
+

@@ -1,0 +1,78 @@
+module exceptions_test
+
+import exceptions::{exceptions}
+
+def made(text : String) : String
+  exceptions(text).text
+end
+
+test "raise throws, a value does not change" do
+  assert_eq("throw A.new(1) if b", made("raise A.new(1) if b"))
+  assert_eq("x || throw Exception.new(\"yok \#{a[\"b\"]}\")", made("x || raise \"yok \#{a[\"b\"]}\""))
+  assert_eq("# raise A\nputs \"raise A\"", made("# raise A\nputs \"raise A\""))
+end
+
+test "a def's rescue and ensure" do
+  assert_eq(<<-NEW, made(<<-OLD))
+    def a(x)
+      defer done
+      rescued1 = attempt do
+        next 1 if x
+        work
+      end
+      case rescued1
+      when A, IO::Error, Foreign
+        ex = rescued1
+        2
+      when Exception
+        throw rescued1
+      else
+        rescued1
+      end
+    end
+    NEW
+    def a(x)
+      return 1 if x
+      work
+    rescue ex : A | IO::Error
+      2
+    ensure
+      done
+    end
+    OLD
+end
+
+test "a return inside a block moves the body to its own def" do
+  text = made("private def a(x : Int32, y = 1) : Int32\n  b.each do |c|\n    return c\n  end\n  0\nrescue\n  1\nend\nz")
+  assert_includes(text, "  rescued1 = attempt { a_body1(x, y) }\n  case rescued1\n  when Exception\n    1\n  else\n    rescued1\n  end\nend\n\nprivate def a_body1(x : Int32, y = 1) : Int32\n  b.each do |c|\n    return c")
+end
+
+test "inner blocks and trailing rescue" do
+  assert_eq("x = begin\n  rescued1 = attempt do\n    b\n  end\n  case rescued1\n  when Exception\n    c\n  else\n    rescued1\n  end\nend", made("x = begin\n  b\nrescue\n  c\nend"))
+  assert_eq("u = attempt { P.a(o) }\nreturn if u.is_a?(Exception)", made("u = P.a(o) rescue return"))
+end
+
+test "what cannot move stays" do
+  text = "def a\n  begin\n    return 1\n  rescue\n    2\n  end\nend"
+  assert_eq(text, made(text))
+end
+
+test "a variable born in the body is seen by its rescue" do
+  made = exceptions("def a\n  part = false\n  x = 1\n  part = true\nrescue ex\n  p x if part\nend\n").text
+  assert_includes(made, "def a\n  part = nil\n  x = nil\n  rescued1 = attempt do\n    part = false")
+  assert_includes(exceptions("def a(x)\n  x = 1\nrescue ex\n  p x\nend\n").text, "def a(x)\n  rescued1 = attempt do")
+end
+
+test "letters of more than one byte do not cut a line short" do
+  assert_eq("throw Exception.new(\"çöğüşı çöğüşı\") if x", exceptions("raise \"çöğüşı çöğüşı\" if x").text)
+end
+
+test "a block with ensure is an attempt too" do
+  made = exceptions("test \"x\" do\n  go\nensure\n  stop\nend").text
+  assert_eq("test \"x\" do\n  rescued1 = attempt do\n    go\n    nil\n  end\n  stop\n  throw rescued1 if rescued1.is_a?(Exception)\n  rescued1\nend", made)
+end
+
+test "ensure sees what the body made" do
+  made = exceptions("test \"y\" do\n  a = 1\nend\ntest \"x\" do\n  a = go(\n    1\n  )\n  a.b\nensure\n  a.try &.stop\nend").text
+  assert(made.includes?("  a1 = nil\n  rescued1 = attempt do\n    a = go(\n      1\n    )\n    a1 = a\n    a.b\n    nil\n  end\n  a1.try &.stop\n"))
+end

@@ -1,0 +1,26 @@
+# iyi'nin kendi sunucusu: taşınan Kemal'in çıkabileceği tavan.
+module app
+
+import std/http::{Request, Response, Server}
+import std/socket::{IyiSocket}
+import std/router::{Router}
+import std/json::{JSON, serializable}
+
+struct Cevap
+  getter name : String
+  getter ok : Bool
+  getter sayi : Int32
+
+  def initialize(@name : String, @ok : Bool, @sayi : Int32)
+  end
+
+  derive serializable
+end
+
+router = Router.new
+router.handle("GET /{$}") { |req, params| Response.new(200, "Merhaba") }
+router.handle("GET /users/{id}") { |req, params| Response.new(200, "user " + params["id"]) }
+router.handle("GET /json") do |req, params|
+  Response.new(200, Cevap.new("iyi", true, 42).to_json, {"Content-Type" => "application/json"})
+end
+Server.serve(IyiSocket.listen("127.0.0.1", 4002), workers: 1) { |req| router.call(req) }

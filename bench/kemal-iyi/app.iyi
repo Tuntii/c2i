@@ -1,0 +1,16 @@
+# `bench/kemal-cr/app.cr`in aynısı, `ornek/kemal-iyi` ile. O klasörün içinde derlenir.
+module app
+
+import kemal::*
+
+logging false
+
+get "/" { "Merhaba" }
+get "/users/:id" { |env| "user #{env.params.url["id"]}" }
+get "/json" do |env|
+  env.json({name: "iyi", ok: true, sayi: 42})
+end
+
+Kemal.config.env = "production"
+Kemal.config.always_rescue = Program.env("RESCUE") != "0"
+Kemal.run(Program.env("PORT") == "4005" ? 4005 : 4004)

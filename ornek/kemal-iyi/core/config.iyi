@@ -1,0 +1,80 @@
+module core/config
+
+import std/socket::{IyiSocket}
+import compat/http::{HTTPContext, HTTPHandler}
+
+pub alias ErrorPage = Proc(HTTPContext, Error, String)
+
+# `error(Tür) { }`: hangi hatalara baktığı ve yazdığı sayfa.
+pub class ExceptionPage
+  getter matches : Proc(Error, Bool)
+  getter page : ErrorPage
+
+  def initialize(@matches : Proc(Error, Bool), @page : ErrorPage)
+  end
+end
+
+pub class Config
+  INSTANCE = new
+
+  property app_name : String = "Kemal"
+  property host_binding : String = "0.0.0.0"
+  property port : Int32 = 3000
+  property env : String = "development"
+  property logging : Bool = true
+  property running : Bool = false
+  property listener : IyiSocket? = nil
+  property always_rescue : Bool = true
+  property powered_by_header : Bool = false
+  property shutdown_timeout_ms : Int32 = 30000
+  property max_route_cache_size : Int32 = 1024
+  property max_request_body_size : Int32 = 8388608
+  property max_multipart_form_field_size : Int32 = 8388608
+  property max_file_uploads : Int32 = 128
+  property show_exceptions : Bool? = nil
+
+  # Zincir kurulunca dolar; `kemal.iyi`deki `setup`.
+  property handlers : Array(HTTPHandler) = [] of HTTPHandler
+  getter custom_handlers : Array(Tuple(Int32?, HTTPHandler)) = [] of Tuple(Int32?, HTTPHandler)
+  getter filter_handlers : Array(HTTPHandler) = [] of HTTPHandler
+  getter error_handlers : Hash(Int32, ErrorPage) = {} of Int32 => ErrorPage
+  # Türün adıyla; ilk eklenen önce sorulur.
+  getter exception_handlers : Hash(String, ExceptionPage) = {} of String => ExceptionPage
+
+  def initialize
+    @env = Program.env("KEMAL_ENV") || "development"
+  end
+
+  def show_exceptions? : Bool
+    show = @show_exceptions
+    show.nil? ? @env == "development" : show
+  end
+
+  # Ortam, port ve günlük ayarı kalır, Kemal'de olduğu gibi.
+  def clear : Nil
+    @powered_by_header = false
+    @shutdown_timeout_ms = 30000
+    @max_route_cache_size = 1024
+    @max_request_body_size = 8388608
+    @max_multipart_form_field_size = 8388608
+    @max_file_uploads = 128
+    @show_exceptions = nil
+    @handlers = [] of HTTPHandler
+    @custom_handlers = [] of Tuple(Int32?, HTTPHandler)
+    @filter_handlers = [] of HTTPHandler
+    @error_handlers.clear
+    @exception_handlers.clear
+  end
+
+  def add_handler(handler : HTTPHandler, position : Int32? = nil) : Nil
+    @custom_handlers << {position, handler}
+  end
+
+  def add_filter_handler(handler : HTTPHandler) : Nil
+    @filter_handlers << handler unless @filter_handlers.any? { |known| known == handler }
+  end
+end
+
+pub def config : Config
+  Config::INSTANCE
+end

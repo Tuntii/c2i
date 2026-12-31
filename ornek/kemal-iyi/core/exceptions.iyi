@@ -1,0 +1,83 @@
+# Kemal'in exception'ları, değer olarak. Hatalı rota tanımı bir programlama
+# hatasıdır ve panic'tir (`invalid_path_start`); istekten doğan hatalar
+# handler zincirinde yukarı döner.
+module core/exceptions
+
+pub def invalid_path_start(method : String, path : String) : NoReturn
+  raise "Route declaration #{method} \"#{path}\" needs to start with '/', should be #{method} \"/#{path}\""
+end
+
+pub def invalid_path_prefix(path : String) : NoReturn
+  raise "use #{path.inspect} cannot scope its handler: the path has to start with '/' and is compared literally, so it takes no ':param' and no '*glob' other than a trailing \"/*\""
+end
+
+pub struct RouteNotFound
+  def initialize
+  end
+end
+
+impl Error for RouteNotFound
+  def message : String
+    "Not Found"
+  end
+end
+
+pub struct MethodNotAllowed
+  getter allowed_methods : Array(String)
+
+  def initialize(@allowed_methods : Array(String))
+  end
+end
+
+impl Error for MethodNotAllowed
+  def message : String
+    "Method Not Allowed"
+  end
+end
+
+# Rota bitti, durum kodunun bir `error` handler'ı var: sayfayı o yazar.
+pub struct CustomException
+  def initialize(@status_code : Int32)
+  end
+end
+
+impl Error for CustomException
+  def message : String
+    "Rendered error with #{@status_code}"
+  end
+end
+
+pub struct PayloadTooLarge
+  getter message : String
+
+  def initialize(@message : String = "Payload Too Large")
+  end
+end
+
+impl Error for PayloadTooLarge
+end
+
+pub struct InvalidQueryRequest
+  def initialize
+  end
+end
+
+impl Error for InvalidQueryRequest
+  def message : String
+    "QUERY request with a body requires a Content-Type header"
+  end
+end
+
+pub struct BadRequest
+  # Asıl neden; istemciye yazılmaz.
+  getter cause : String?
+
+  def initialize(@cause : String? = nil)
+  end
+end
+
+impl Error for BadRequest
+  def message : String
+    "Bad Request"
+  end
+end

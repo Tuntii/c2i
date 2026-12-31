@@ -1,0 +1,13 @@
+module ecr_test
+
+import ecr::{ecr, with_templates}
+
+test "a template becomes writes" do
+  assert_eq(["io << \"a \"", "io << (x)", "io << \" \\\"b\\\"\\n\"", "if y", "io << \"  c\\n\"", "end", "io << \"d <% e %>\""],
+    ecr("a <%= x %> \"b\"\n  <%- if y -%>\n  c\n<%- end -%>\n<%# not %>d <%% e %>", "io"))
+end
+
+test "def_to_s is written out" do
+  assert_eq("  def to_s(io : IO) : Nil\n    io << \"\\\#{x}\"\n  end", with_templates("  ECR.def_to_s \"\#{__DIR__}/p/a.ecr\"", {"p/a.ecr" => "\#{x}"}))
+  assert_eq("ECR.def_to_s \"b.ecr\"", with_templates("ECR.def_to_s \"b.ecr\"", {} of String => String))
+end

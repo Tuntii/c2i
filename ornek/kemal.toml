@@ -1,0 +1,22 @@
+# Kemal'i çevirirken `--rules ornek/kemal.toml`: yalnız ona özel farklar.
+
+[[rule]]
+id = "kemal-misses"
+kind = "auto"
+match = 'Set\(UInt64\)'
+why = "metnin `hash`i Crystal'de UInt64, iyi'de Int32"
+replace = "Set(Int32)"
+
+[[rule]]
+id = "on-terminate"
+kind = "auto"
+match = '\bProcess\.on_terminate\b'
+why = "Kemal bir HTTP sunucusudur: sinyali dinleyen sunucu bekler"
+replace = "HTTPServer.on_terminate"
+
+[[rule]]
+id = "kemal-win32-realpath"
+kind = "auto"
+match = 'flag\?\(:win32\)'
+why = "Crystal'in Windows `realpath`i eksik diye yazılmış C bağlaması; iyi'nin `real_path`i son halkanın dışını da çözer"
+replace = "false"

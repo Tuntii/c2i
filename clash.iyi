@@ -1,0 +1,134 @@
+# `migrate` birbirine bağlı dosyaları tek modülde birleştirirken
+# `Backtrace::Parser.parse(String)` ile `Frame::Parser.parse(String)`i aynı
+# `def parse`e indirir; sonraki öncekini sessizce ezer. Biri yeniden adlandırılır.
+module clash
+
+import std/text
+import std/regex::{Regex}
+import mask::{mask}
+import packages::{spaces, apart_name}
+
+PART = Regex.new("^# ── (.+\\.cr) ──$")
+HEAD = Regex.new("^(?:pub\\s+)?def\\s+([a-z_][A-Za-z0-9_]*[?!]?)(\\(.*\\))?")
+
+pub struct Parted
+  getter text : String
+  getter renamed : Array(String)
+
+  def initialize(@text : String, @renamed : Array(String))
+  end
+end
+
+# *sources*: `src`ye göre yol -> Crystal metni.
+pub def parted(text : String, sources : Hash(String, String)) : Parted
+  renamed = [] of String
+  lines = text.split("\n")
+  codes = mask(text).split("\n")
+  own = own_path(lines)
+  file = ""
+  seen = {} of String => String
+  # Dosya -> orada yeniden adlandırılan def'ler.
+  moved = {} of String => Array(String)
+  lines.each_with_index do |line, index|
+    if part = PART.match(line)
+      file = part[1].gsub("\\", "/")
+    elsif head = HEAD.match(codes[index])
+      key = "#{head[1]}#{shape(head[2]? || "")}"
+      if first = seen[key]?
+        next if first == file
+        list = moved[file]? || [] of String
+        list << head[1] unless list.includes?(head[1])
+        moved[file] = list
+      else
+        seen[key] = file
+      end
+    end
+  end
+  return Parted.new(text, renamed) if moved.empty?
+  swaps = {} of String => String
+  moved.each do |from, names|
+    full = owner(sources[from]? || "")
+    next unless full
+    names.each do |name|
+      fresh = apart_name(full, name)
+      renamed << "#{full}.#{name} -> #{fresh}"
+      sources.each { |_, source| called(source, full, name).each { |path, line| swaps[line.sub("#{path}.#{name}", "#{own}.#{name}")] = line.sub("#{path}.#{name}", "#{own}.#{fresh}") } }
+    end
+  end
+  file = ""
+  body = lines.map do |line|
+    if part = PART.match(line)
+      file = part[1].gsub("\\", "/")
+    end
+    if swapped = swaps[line.strip]?
+      line = "#{line[0, line.size - line.lstrip.size]}#{swapped}"
+    end
+    names = moved[file]?
+    full = names ? owner(sources[file]? || "") : nil
+    if names && full
+      names.each do |name|
+        # Kendi dosyasında çağrı da tanım da çıplaktır.
+        line = line.gsub(Regex.new("(^|[^A-Za-z0-9_.@:])#{Regex.escape(name)}\\("), "\\1#{apart_name(full, name)}(")
+      end
+    end
+    line
+  end
+  Parted.new(body.join("\n"), renamed)
+end
+
+# Parametre adları atılmış imza: `(a : String, **o)` -> `(String,**)`.
+def shape(params : String) : String
+  parts = params.lchop('(').chomp(")").split(",").map do |one|
+    one = one.strip
+    one.starts_with?("**") ? "**" : one.includes?(" : ") ? one.partition(" : ")[2].partition(" = ")[0].strip : "?"
+  end
+  "(#{parts.join(",")})"
+end
+
+# Dosyanın en içteki `module`ü; tür tanımlayan dosyanın def'leri zaten içeridedir.
+def owner(source : String) : String?
+  last : String? = nil
+  spaces(source).each { |full, kind| last = full if kind == "module" }
+  last
+end
+
+def own_path(lines : Array(String)) : String
+  head = lines.find { |line| line.starts_with?("module ") } || ""
+  head.partition(" ")[2].strip.split("/").map { |part| part.split("_").map(&.capitalize).join("") }.join("::")
+end
+
+# *full*un kısa ya da uzun yazılışıyla *name* çağıran satırlar.
+def called(source : String, full : String, name : String) : Array(Tuple(String, String))
+  found = [] of Tuple(String, String)
+  call = Regex.new("([A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*)\\.#{Regex.escape(name)}\\b")
+  source.split("\n").each do |line|
+    if made = call.match(line)
+      path = made[1]
+      found << {path, line.strip} if full == path || (full.ends_with?("::#{path}") && path.includes?("::"))
+    end
+  end
+  found
+end
+
+ALIAS = Regex.new("^\\s*alias\\s+([A-Z][A-Za-z0-9_]*)\\s*=")
+
+# `migrate` `Kemal::FilterHandler`ı `FilterHandler` yazar; aynı dosyadaki sınıfın
+# içinde aynı adlı bir `alias` varsa ad artık onu gösterir. Alias yeniden adlandırılır.
+pub def unshadowed(text : String, sources : Hash(String, String)) : String
+  swaps = {} of String => String
+  sources.each do |_, source|
+    codes = mask(source).split("\n")
+    codes.each do |code|
+      next unless named = ALIAS.match(code)
+      name = named[1]
+      next unless codes.any? { |one| !Regex.new("[A-Za-z0-9_]::#{name}\\b").match(one).nil? }
+      bare = Regex.new("(^|[^A-Za-z0-9_:])#{name}\\b")
+      source.split("\n").each_with_index do |line, index|
+        next if bare.match(codes[index]).nil? || line.strip.starts_with?("#")
+        swaps[line.strip] = line.strip.gsub(bare, "\\1#{name}Alias")
+      end
+    end
+  end
+  return text if swaps.empty?
+  text.split("\n").map { |line| (put = swaps[line.strip]?) ? "#{line[0, line.size - line.lstrip.size]}#{put}" : line }.join("\n")
+end

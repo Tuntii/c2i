@@ -1,0 +1,55 @@
+module check_test
+
+import mask::{mask}
+import rules::{Rules, DEFAULT}
+import check::{scan, scan_text, Report}
+
+def rules_of(extra : String = "") : Rules
+  rules = Rules.new
+  assert_nil(rules.add(DEFAULT))
+  assert_nil(rules.add(extra)) unless extra.empty?
+  rules
+end
+
+def ids(text : String, extra : String = "") : String
+  report = Report.new
+  scan_text("a.cr", text, rules_of(extra), report)
+  report.findings.map { |f| "#{f.line}:#{f.id}" }.join(",")
+end
+
+test "strings and comments are hidden, interpolation is not" do
+  assert_eq(mask("a = \"rescue\" # raise"), "a = \"      \"        ")
+  assert_eq(mask("\"x\#{raise A}y\""), "\" \#{raise A} \"")
+  assert_eq(mask("x = <<-E\n  rescue\n  E\nraise"), "x = <<-E\n        \n   \nraise")
+  assert_eq(mask("%w(a rescue) + '\\''"), "%w(        ) +     ")
+  assert_eq(mask("a / b # c\nx = /rescue/"), "a / b    \nx = /      /")
+end
+
+test "a multi-byte string keeps the columns after it on its line" do
+  assert_eq(mask("\"ş\"\nraise").split("\n")[1], "raise")
+end
+
+test "findings name the line" do
+  assert_eq(ids("def a\n  b\nrescue ex\n  raise Foo.new\nend"), "3:rescue,4:raise-type")
+  assert_eq(ids("# rescue\nx = \"rescue\""), "")
+  assert_eq(ids("a.sort!"), "1:call")
+  assert_eq(ids("a.first!"), "1:bang-call")
+  assert_eq(ids("a != b"), "")
+  assert_eq(ids("class String\nend\nclass Mine\nend"), "1:reopen")
+end
+
+test "a project's rules win" do
+  assert_eq(ids("rescue", "[[rule]]\nid = \"rescue\"\nkind = \"off\"\n"), "")
+  assert_eq(ids("require \"mine\"\nrequire \"json\"", "[requires]\n\"mine\" = \"app/mine\"\n"), "1:require,2:require")
+end
+
+test "a broken rule file is said" do
+  assert(!Rules.new.add("[[rule]]\nid = \"a\"\nkind = \"belki\"\n").nil?)
+  assert(!Rules.new.add("a = ").nil?)
+end
+
+test "a small project" do
+  report = scan("test/fixtures/kucuk", rules_of)
+  assert_eq(report.files, 1)
+  assert_eq(report.count("blocker"), 3) # radix, nope/unknown, String
+end

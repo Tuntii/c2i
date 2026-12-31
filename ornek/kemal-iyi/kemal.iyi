@@ -1,0 +1,207 @@
+# Kemal'in çekirdeği iyi'de: rota, filtre, parametre, hata sayfaları.
+#
+#     import kemal::*
+#
+#     get "/" do |env|
+#       "Merhaba"
+#     end
+#
+#     Kemal.run
+module kemal
+
+import std/log::{Log}
+import std/http::{Request, Response, Server}
+import std/socket::{IyiSocket, SocketError}
+import compat/http::{HTTPContext, HTTPHandler, answer, link}
+import core/exception_handler::{ExceptionHandler}
+import core/exceptions::{invalid_path_start}
+import core/route::{FilterBlock, answering}
+import core/utils::{path_starts_with_slash?}
+import core/config::{Config, ExceptionPage}
+import core/filter_handler::{FilterHandler}
+import core/handlers::{InitHandler, PathHandler, RequestLogHandler}
+import core/route_handler::{RouteHandler}
+import core/route_table::{RouteTable}
+import core/router::{Router}
+pub import compat/http
+pub import core/context
+
+NOT_FOUND_PAGE = "<!DOCTYPE html><html><head><style>body{text-align:center;font-family:helvetica,arial;font-size:22px;color:#888;margin:20px}</style></head><body><h2>Kemal doesn't know this way.</h2></body></html>"
+
+pub def config : Config
+  Config::INSTANCE
+end
+
+{% for method in %w[get post put patch delete options query] %}
+  pub def {{ method.id }}(path : String, &block : HTTPContext -> _) : Nil
+    invalid_path_start({{ method }}, path) unless path_starts_with_slash?(path)
+    RouteTable::INSTANCE.add({{ method.upcase }}, path, answering(&block))
+  end
+{% end %}
+
+{% for type in %w[before after] %}
+  {% for method in %w[get post put patch delete options query all] %}
+    pub def {{ type.id }}_{{ method.id }}(path : String = "*", &block : HTTPContext -> _) : Nil
+      FilterHandler::INSTANCE.add({{ method.upcase }}, path, {{ type }}, FilterBlock.new(answering(&block)))
+    end
+
+    pub def {{ type.id }}_{{ method.id }}(paths : Array(String), &block : HTTPContext -> _) : Nil
+      shared = FilterBlock.new(answering(&block), true)
+      paths.each { |path| FilterHandler::INSTANCE.add({{ method.upcase }}, path, {{ type }}, shared) }
+    end
+  {% end %}
+{% end %}
+
+pub def error(status_code : Int32, &block : HTTPContext, Error -> _) : Nil
+  config.error_handlers[status_code] = ->(context : HTTPContext, failure : Error) { block.call(context, failure).to_s }
+end
+
+# Rotanın döndürdüğü *type* için sayfa. `raise "..."` de `Panicked` olarak gelir.
+pub def error(type : T.class, &block : HTTPContext, T -> _) : Nil forall T
+  config.exception_handlers[T.to_s] = ExceptionPage.new(
+    ->(failure : Error) { failure.is_a?(T) },
+    ->(context : HTTPContext, failure : Error) { failure.is_a?(T) ? block.call(context, failure).to_s : "" })
+end
+
+pub def use(handler : HTTPHandler, position : Int32? = nil) : Nil
+  config.add_handler(handler, position)
+end
+
+pub def use(path : String, handler : HTTPHandler) : Nil
+  config.add_handler(PathHandler.new(path, handler))
+end
+
+pub def use(path : String, handlers : Array(HTTPHandler)) : Nil
+  handlers.each { |handler| use(path, handler) }
+end
+
+pub def mount(router : Router) : Nil
+  router.register_routes
+end
+
+pub def mount(path : String, router : Router) : Nil
+  router.register_routes(path)
+end
+
+pub def logging(status : Bool) : Nil
+  config.logging = status
+end
+
+pub def headers(env : HTTPContext, additional : Hash(String, String)) : Nil
+  env.response.headers.merge_in_place(additional)
+end
+
+# Cevabı burada bitirir ve bloktan çıkar.
+pub macro halt(env, status_code = 200, response = "")
+  {{ env }}.response.status_code = {{ status_code }}
+  {{ env }}.response.print {{ response }}
+  {{ env }}.response.close
+  next
+end
+
+# Zincir: Init, günlük, hata sayfaları, filtreler, `use`lar, rota. Bir kez kurulur.
+pub def setup : HTTPHandler
+  chain = config.handlers
+  if chain.empty?
+    chain << InitHandler::INSTANCE
+    chain << RequestLogHandler.new if config.logging
+    chain << ExceptionHandler::INSTANCE if config.always_rescue
+    at = chain.size
+    config.custom_handlers.each do |entry|
+      insert(chain, entry[0] || at, entry[1])
+      at += 1
+    end
+    config.filter_handlers.each { |handler| insert(chain, at, handler) }
+    chain << RouteHandler::INSTANCE
+  end
+  link(chain)
+end
+
+def insert(chain : Array(HTTPHandler), at : Int32, handler : HTTPHandler) : Nil
+  raise "Handler position #{at} is outside the chain of #{chain.size}" if at < 0 || at > chain.size
+  moved = chain[at, chain.size - at]
+  chain.truncate(0, at)
+  chain << handler
+  chain.concat(moved)
+end
+
+# Bütün rotaları, filtreleri ve ayarı atar; testler için.
+pub def clear : Nil
+  config.clear
+  RouteTable::INSTANCE.clear
+  FilterHandler::INSTANCE.clear
+end
+
+# İsteği, sunucu olmadan uygulamadan geçirir.
+pub def handle(request : Request) : Response
+  answer(setup, request)
+end
+
+pub def run(port : Int32? = nil) : Nil
+  config.port = port if port
+  error(404) { NOT_FOUND_PAGE } unless config.error_handlers.has_key?(404)
+  chain = setup
+  config.running = true
+  if config.env == "test"
+    Log.info("[test] #{config.app_name} is running in test mode. Server not listening")
+    return
+  end
+  case listener = IyiSocket.listen(config.host_binding, config.port)
+  when IyiSocket
+    config.listener = listener
+    Log.info("[#{config.env}] #{config.app_name} is ready to lead at http://#{config.host_binding}:#{config.port}")
+    serve(listener, chain)
+  when Error
+    raise "#{config.app_name} cannot listen on #{config.host_binding}:#{config.port}: #{listener.message}"
+  end
+end
+
+# `Server.serve` değil: o, `workers: 1` ile bile blokun ulaştığı her modül
+# durumunun paylaşılabilir olmasını ister, DSL'in rotaları ise modül durumu.
+# Bütün istekler çağıran iş parçacığında döner, kilit gerekmez.
+def serve(listener : IyiSocket, chain : HTTPHandler) : Nil
+  busy = 0
+  handler = ->(request : Request) do
+    busy += 1
+    defer busy -= 1
+    answer(chain, request)
+  end
+  group do |g|
+    while !listener.closed?
+      case client = listener.accept
+      in Cancelled   then break
+      in SocketError then sleep(5)
+      in IyiSocket   then attend(g, client, handler, listener)
+      end
+    end
+    left = config.shutdown_timeout_ms
+    while busy > 0 && left > 0
+      sleep(10)
+      left -= 10
+    end
+    # Son cevabın yazılmasına pay; boşta bekleyen bağlantılar kesilir.
+    sleep(10)
+    g.cancel_children
+    0
+  end
+end
+
+# Kendi `group`u: bir bağlantının panic'i sunucuyu düşürmez.
+def attend(g : IyiGroup, client : IyiSocket, handler : Proc(Request, Response), listener : IyiSocket) : Nil
+  g.spawn(unit: :same) do
+    group do |own|
+      own.spawn(unit: :same) { Server.handle(client, handler, listener, stream_bodies: true, timeout_ms: 60000, request_timeout_ms: Server::REQUEST_TIMEOUT); 0 }.value
+      0
+    end
+    0
+  end
+end
+
+# Yeni istek alınmaz; işlenmekte olanlar biter, `run` döner.
+pub def stop : Nil
+  raise "#{config.app_name} is already stopped. Cannot stop an already stopped server." unless config.running
+  config.running = false
+  if listener = config.listener
+    listener.close
+  end
+end

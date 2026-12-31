@@ -1,0 +1,57 @@
+# Crystal'in `HTTP::FormData.parse`ı, std/http'nin `Multipart`ı üstünde.
+# `convert` bunu çıktıya kopyalar.
+module compat/form
+
+import std/http::{BodyReader, Multipart, Part}
+import std/io::{Memory}
+import std/time::{Time}
+import compat/crystal
+import compat/exceptions::{FormDataError, MultipartError, throw}
+import compat/http::{HTTPHeaders, HTTPRequest}
+
+# Formun bir alanı ya da dosyası.
+# shortcut: `Content-Disposition`ın tarih ve boy alanları okunmaz, hep nil; biri isterse `Part#header`dan çöz.
+pub class FormPart
+  getter name : String
+  getter filename : String?
+  getter headers : HTTPHeaders
+  getter body : IO
+  getter creation_time : Time? = nil
+  getter modification_time : Time? = nil
+  getter read_time : Time? = nil
+  getter size : UInt64? = nil
+
+  def initialize(part : Part, text : String)
+    @name = part.name || throw FormDataError.new("Failed to parse a part: it has no name")
+    @filename = part.filename
+    @headers = HTTPHeaders.of(part.headers)
+    @body = Memory.new(text)
+  end
+end
+
+pub class FormData
+  # shortcut: gövde önce bütün okunur, büyük yüklemede bellek tutar; gerekince `BodyReader`ı doğrudan ver.
+  def self.parse(io : IO, boundary : String, & : FormPart -> _) : Nil
+    parts = Multipart.new(BodyReader.text(io.gets_to_end), boundary)
+    while true
+      part = parts.next_part
+      break if part.nil?
+      throw MultipartError.new(part.message) unless part.is_a?(Part)
+      text = part.read_all
+      throw MultipartError.new(text.message) unless text.is_a?(String)
+      yield FormPart.new(part, text)
+    end
+  end
+
+  def self.parse(request : HTTPRequest, & : FormPart -> _) : Nil
+    body = request.body || throw FormDataError.new("Cannot extract form-data from HTTP request: body is empty")
+    boundary = parse_boundary(request.headers["Content-Type"]? || "")
+    throw FormDataError.new("Cannot extract form-data from HTTP request: could not find boundary in Content-Type") unless boundary
+    parse(body, boundary) { |part| yield part }
+  end
+
+  # `MIME::Multipart.parse_boundary`
+  def self.parse_boundary(content_type : String) : String?
+    Multipart.boundary(content_type)
+  end
+end

@@ -1,0 +1,125 @@
+"""Kemal'in kendi testlerini çevrilmiş Kemal'e karşı ölçer.
+
+  crystaltoiyi convert KEMAL --out CIKTI --rules ornek/kemal.toml
+  crystaltoiyi spec KEMAL/spec --out TESTLER --in CIKTI --rules ornek/kemal.toml
+  python bench/kemal-test/kos.py KEMAL CIKTI TESTLER [ad ...]
+
+Derlenmeyen testi çıkarıp kalanı koşar; nedenler `CIKTI/olcum/AD.log`da. Testler
+CIKTI'ya kopyalanır, KEMAL ve TESTLER değişmez. Tamamı iki dakikadan biraz fazla sürer.
+"""
+import glob, os, re, shutil, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HELPER = open(HERE + "/spec_helper.iyi", encoding="utf8").read()
+NAMES = re.findall(r"^pub (?:class|def) ([A-Za-z_]+)", HELPER, flags=re.M)
+# Çevrilmeyen parçaların testleri.
+LEFT_OUT = {"all"}
+# Kemal'in değil bizim testlerimiz, gerçek sunucuda: `kos.py ... duman canli`.
+OWN = ("duman", "canli")
+TEST = re.compile(r'^\s*test "', re.M)
+# Dosyanın kendi modülü küçük harflidir, testin malzemesi olan `module GuardRules` değil.
+FILE = re.compile(r"module [a-z]")
+OPENS = re.compile(r"(^(test |module |class |struct |def |private |abstract |describe )|\bdo( \|.*\|)?$|[({[]$)")
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf8", newline="\n") as f:
+        f.write(text)
+
+
+def prepared(s):
+    """spec_helper'ın dosyaya gömülen kopyası yerine elle yazılanı import eder."""
+    i, j = s.find("include Kemal\n"), s.find("Spec.after_each do")
+    if 0 <= i < j:
+        s = s[:i] + s[s.index("\nend\n", j) + 5:]
+    s = re.sub(r"(?:HTTP::Client::)?Response\.from_io\((.+?), decompress: false\)", r"wire(\1)", s)
+    used = sorted(n for n in NAMES if re.search(rf"\b{n}\b", s))
+    head = "import macros::*\nimport kemal_and_others::*\nimport spec_helper::{" + ", ".join(used) + "}\n"
+    if re.search(r"\bwire\(", s) and not re.search(r"compat/http::\{[^}]*\bwire\b", s):
+        if "import compat/http::{" in s:
+            s = s.replace("import compat/http::{", "import compat/http::{wire, ", 1)
+        else:
+            head += "import compat/http::{wire}\n"
+    at = re.search(r"^module .*\n", s, flags=re.M).end()
+    return s[:at] + head + s[at:]
+
+
+def without(lines, numbers):
+    """Hatanın düştüğü en dış bloğu çıkarır; (kalan satırlar, çıkan ilk satır)."""
+    for number in reversed(numbers):
+        a = number - 1
+        if lines[a].startswith("import ") or FILE.match(lines[a]):
+            continue
+        while a >= 0 and (not lines[a].strip() or lines[a][0] in " )}]#" or lines[a] == "end"):
+            a -= 1
+        if a < 0 or lines[a].startswith("import ") or FILE.match(lines[a]):
+            continue
+        b = a
+        if a < number - 1 or OPENS.search(lines[a]):
+            while b + 1 < len(lines) and (b == a or OPENS.search(lines[b]) or not re.match(r"(end|[)}\]])", lines[b])):
+                b += 1
+        return lines[:a] + lines[b + 1:], lines[a][:70]
+    return None, ""
+
+
+def measure(out, name):
+    path = f"{out}/{name}_test.iyi"
+    text = open(path, encoding="utf8").read()
+    total, dropped, stuck = len(TEST.findall(text)), [], "110 turda bitmedi"
+    for _ in range(110):
+        try:
+            ran = subprocess.run(["iyi", "test", f"{name}_test.iyi"], capture_output=True, timeout=50, cwd=out)
+        except subprocess.TimeoutExpired:
+            said, stuck = "", "50 saniyede bitmedi"
+            break
+        said = (ran.stdout + ran.stderr).decode("utf8", "replace")
+        if "does not build" not in said:
+            stuck = ""
+            break
+        why = re.search(r"Error: (.*)", said)
+        why = why[1][:170] if why else "?"
+        numbers = [int(x) for x in re.findall(re.escape(f"{name}_test.iyi") + r":(\d+)", said)]
+        rest, first = without(text.split("\n"), numbers)
+        if rest is None:
+            stuck = why
+            break
+        dropped.append(f"DERLENMEDI {first} :: {why}\n")
+        text = "\n".join(rest)
+        write(path, text)
+    left = len(TEST.findall(text))
+    passed = failed = 0
+    if not stuck:
+        counts = re.search(r"named tests: (\d+) passed, (\d+) failed", said)
+        if counts:
+            passed, failed = int(counts[1]), int(counts[2])
+        elif re.search(r"^1 passed", said, flags=re.M):
+            passed = left
+        else:
+            stuck = "sonuç yok: " + said.strip()[-120:].replace("\n", " ")
+    write(f"{out}/olcum/{name}.log", "".join(dropped) + said)
+    print(f"{name}: {total} test, {passed} geçti, {failed} kaldı" + (f", TAKILDI: {stuck}" if stuck else ""), flush=True)
+    return total, passed, failed
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf8")
+    kemal, out, tests, *only = sys.argv[1:]
+    os.makedirs(out + "/olcum", exist_ok=True)
+    write(out + "/spec_helper.iyi", HELPER)
+    for own in OWN:
+        shutil.copy(f"{HERE}/{own}.iyi", f"{out}/{own}_test.iyi")
+    for folder in ("asset", "static"):
+        shutil.copytree(f"{kemal}/spec/{folder}", f"{out}/{folder}", dirs_exist_ok=True)
+    names = sorted(os.path.basename(p)[:-9] for p in glob.glob(tests + "/*_test.iyi"))
+    names = only or [n for n in names if n not in LEFT_OUT]
+    for name in names:
+        if name not in OWN:
+            write(f"{out}/{name}_test.iyi", prepared(open(f"{tests}/{name}_test.iyi", encoding="utf8").read()))
+    with ThreadPoolExecutor(4) as pool:
+        found = list(pool.map(lambda n: measure(out, n), names))
+    total, passed, failed = (sum(column) for column in zip(*found))
+    print(f"TOPLAM {total} test: {passed} geçti, {failed} kaldı, {total - passed - failed} derlenmedi ya da ölçülemedi")
+
+
+main()

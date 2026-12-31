@@ -1,0 +1,132 @@
+# Rotalar, önbelleği ve bir yolun kabul ettiği metotlar. Kemal'de
+# `RouteHandler`ın içinde; bağlam da rotayı sorduğu için burada ayrı durur.
+# Kilit yok: sunucu tek iş parçacığında döner (`Kemal.run`).
+module core/route_table
+
+import std/text
+import compat/http
+import radix::{Tree, Result}
+import core/config::{config}
+import core/lru_cache::{LRUCache}
+import core/route::{Answer, Route, ScopedFilters}
+import core/utils::{routable?}
+
+# `Allow` başlığının sırası.
+ALLOW_ORDER = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "QUERY", "HEAD"]
+# Parametreli yollar ilk görüldükçe önbelleğe bu kadar girer; sonrası ancak
+# ikinci kez sorulunca. Yoksa `/users/1..n` sabit yolları dışarı iter.
+ADMISSION_BURST = 64
+
+pub class RouteTable
+  INSTANCE = new
+
+  @routes : Tree(Route) = Tree(Route).new
+  @methods : Set(String) = Set(String).new
+  @probe : Array(String) = [] of String
+  @simple : Bool = true
+  @admissions : Int32 = ADMISSION_BURST
+  @misses : Set(String) = Set(String).new
+  @cache : LRUCache(String, Result(Route)) = LRUCache(String, Result(Route)).new(1024)
+
+  def initialize
+  end
+
+  def clear : Nil
+    @routes = Tree(Route).new
+    @methods = Set(String).new
+    @probe = [] of String
+    @simple = true
+    reset_cache
+  end
+
+  def cached : Int32
+    @cache.size
+  end
+
+  def cached?(verb : String, path : String) : Bool
+    !@cache.get(key(verb, path)).nil?
+  end
+
+  private def reset_cache : Nil
+    @cache = LRUCache(String, Result(Route)).new(config.max_route_cache_size)
+    @admissions = ADMISSION_BURST
+    @misses = Set(String).new
+  end
+
+  def add(method : String, path : String, handler : Answer, filters : ScopedFilters? = nil) : Nil
+    full = key(method, path)
+    @routes.add(full, Route.new(method, path, handler, filters))
+    @methods.add(method)
+    @probe = ALLOW_ORDER.select { |known| @methods.includes?(known) }
+    @simple = false if path.ends_with?('/') || full.includes?(":") || full.includes?("*")
+    forget(method) if @cache.size > 0 && (!@simple || method == "HEAD")
+  end
+
+  # Yeni rota, önbellekteki cevaplardan hangisini değiştirebilirse onu atar.
+  private def forget(method : String) : Nil
+    @cache.delete_if do |full, found|
+      route = found.payload
+      if route.nil? || full.includes?(":") || full.includes?("*")
+        true
+      elsif method == "HEAD" && route.method == "GET" && full.starts_with?("/HEAD/")
+        true
+      else
+        route.method == method && (!found.params.empty? || full.ends_with?('/') || route.path.ends_with?('/'))
+      end
+    end
+  end
+
+  private def admit?(full : String, found : Result(Route)) : Bool
+    return true if found.params.empty? || @cache.capacity <= ADMISSION_BURST
+    if @admissions > 0
+      @admissions -= 1
+      return true
+    end
+    if @misses.includes?(full)
+      @admissions = 1
+      return true
+    end
+    @misses = Set(String).new if @misses.size >= @cache.capacity
+    @misses.add(full)
+    false
+  end
+
+  # `HEAD`in kendi rotası yoksa `GET`inki.
+  def lookup(verb : String, path : String) : Result(Route)
+    return Result(Route).new unless routable?(verb, path)
+    reset_cache unless @cache.capacity == config.max_route_cache_size
+    full = key(verb, path)
+    if known = @cache.get(full)
+      @admissions += 1 if @admissions < ADMISSION_BURST && !known.params.empty?
+      return known
+    end
+    found = @routes.find(full)
+    found = @routes.find(key("GET", path)) if verb == "HEAD" && !found.found?
+    @cache.put(full, found) if found.found? && admit?(full, found)
+    found
+  end
+
+  def allowed_methods(path : String) : Array(String)
+    allowed = [] of String
+    @probe.each do |method|
+      next if method == "HEAD" && allowed.includes?("HEAD")
+      next unless @routes.find(key(method, path)).found?
+      allowed << method
+      allowed << "HEAD" if method == "GET"
+    end
+    allowed
+  end
+
+  # Yolda hangi metotla olursa olsun bir rota.
+  def on_path(path : String) : Route?
+    @methods.each do |method|
+      found = @routes.find(key(method, path)).payload
+      return found if found
+    end
+    nil
+  end
+
+  private def key(method : String, path : String) : String
+    "/#{method}#{path}"
+  end
+end

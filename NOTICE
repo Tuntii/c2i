@@ -1,0 +1,31 @@
+crystaltoiyi
+Copyright 2026 Tuntii
+
+Licensed under the Apache License 2.0, see LICENSE. The parts below come from
+other projects and keep their own notices.
+
+Crystal (https://github.com/crystal-lang/crystal), Apache License 2.0
+  Copyright 2012-2026 Manas Technology Solutions.
+  This product includes software developed at Manas Technology Solutions
+  (https://manas.tech/).
+  compat/static.iyi is an iyi port of HTTP::StaticFileHandler. The other files
+  in compat/, and the copy in ornek/kemal-iyi/compat/, follow the interface of
+  Crystal's standard library. All of them were changed for iyi.
+
+Kemal (https://github.com/kemalcr/kemal), MIT
+  Copyright (c) 2016 Serdar Doğruyol. licenses/kemal.txt
+  ornek/kemal-iyi/ and its tests, and bench/kemal-test/.
+
+radix (https://github.com/luislavena/radix), MIT
+  Copyright (c) 2016 Luis Lavena. licenses/radix.txt
+  ornek/kemal-iyi/radix.iyi and its tests.
+
+backtracer (https://github.com/Sija/backtracer.cr), MIT
+  Copyright (c) 2020 Sijawusz Pur Rahnama. licenses/backtracer.txt
+
+exception_page (https://github.com/crystal-loot/exception_page), MIT
+  Copyright (c) 2018 Paul Smith. licenses/exception_page.txt
+
+backtracer and exception_page are converted when Kemal is. Their converted
+code is not kept here; what tests and rules quote from them is under these
+notices.

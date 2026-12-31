@@ -1,0 +1,61 @@
+module utils_test
+
+import core/utils::{malformed_request_target?, valid_method?}
+
+test "accepts the standard methods" do
+  %w[GET HEAD POST PUT PATCH DELETE OPTIONS TRACE CONNECT QUERY].each do |method|
+    assert(valid_method?(method) == true)
+  end
+end
+
+test "accepts an unfamiliar method that is still a token" do
+  assert(valid_method?("PROPFIND") == true)
+  assert(valid_method?("X-CUSTOM_1.0!") == true)
+end
+
+test "rejects an empty method" do
+  assert(valid_method?("") == false)
+end
+
+# The one that closes the route key desync: `/` is not a token character,
+# so a method can no longer absorb a segment of the path (#820).
+test "rejects a method carrying the router's separator" do
+  assert(valid_method?("GET/admin") == false)
+  assert(valid_method?("/GET") == false)
+end
+
+test "rejects separators, whitespace and control characters" do
+  ["GET POST", "GET\t", "GET\r\n", "GET;x", "GET(x)", "GET\u0000", "GÉT"].each do |method|
+    assert(valid_method?(method) == false)
+  end
+end
+
+test "accepts an origin-form target" do
+  assert(malformed_request_target?("GET", "/") == false)
+  assert(malformed_request_target?("GET", "/admin/secret") == false)
+end
+
+test "accepts an absolute-form target" do
+  assert(malformed_request_target?("GET", "http://localhost/admin") == false)
+  assert(malformed_request_target?("GET", "https://example.com:8443/x") == false)
+end
+
+test "accepts an asterisk-form target on OPTIONS only" do
+  assert(malformed_request_target?("OPTIONS", "*") == false)
+  assert(malformed_request_target?("GET", "*") == true)
+end
+
+# Authority-form has no `/` and need not look like a scheme (`127.0.0.1:443`,
+# `[::1]:443`); only `CONNECT` takes it.
+test "accepts an authority-form target on CONNECT only" do
+  assert(malformed_request_target?("CONNECT", "127.0.0.1:443") == false)
+  assert(malformed_request_target?("CONNECT", "[::1]:443") == false)
+  assert(malformed_request_target?("GET", "127.0.0.1:443") == true)
+end
+
+# The ones that move the boundary of the route key into the path.
+test "rejects a relative target" do
+  ["T/admin/secret", "admin", "%2Fadmin", "\\admin", ":id", "1http://host/x"].each do |path|
+    assert(malformed_request_target?("GET", path) == true)
+  end
+end

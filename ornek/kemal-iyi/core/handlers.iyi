@@ -1,0 +1,108 @@
+# Kemal'in küçük ara katmanları.
+module core/handlers
+
+import std/text
+import std/log::{Log}
+import std/time::{Time}
+import compat/http::{HTTPContext, HTTPHandler}
+import core/config::{config}
+import core/context
+import core/exceptions::{invalid_path_prefix}
+import core/utils::{matches_path_prefix?, path_starts_with_slash?}
+
+# Zincirin başı: varsayılan başlıklar, sonunda geçici yüklemelerin silinmesi.
+pub class InitHandler < HTTPHandler
+  INSTANCE = new
+
+  @date_second : Int64 = -1_i64
+  @date : String = ""
+
+  def initialize
+  end
+
+  def call(context : HTTPContext) : Error?
+    headers = context.response.headers
+    headers.add("X-Powered-By", "Kemal") if config.powered_by_header
+    headers.add("Content-Type", "text/html") unless headers.has_key?("Content-Type")
+    headers.add("Date", date)
+    defer cleanup(context)
+    call_next(context)
+  end
+
+  private def cleanup(context : HTTPContext) : Nil
+    if params = context.params?
+      params.cleanup_temporary_files
+    end
+  end
+
+  # Saniyede bir yazılır.
+  private def date : String
+    now = Time.utc
+    second = now.to_unix
+    unless second == @date_second
+      @date = now.to_rfc1123
+      @date_second = second
+    end
+    @date
+  end
+end
+
+pub class RequestLogHandler < HTTPHandler
+  def initialize
+  end
+
+  def call(context : HTTPContext) : Error?
+    started = Time.monotonic_nanoseconds
+    failure = call_next(context)
+    micros = (Time.monotonic_nanoseconds - started).to_i64 // 1000_i64
+    took = micros >= 1000_i64 ? "#{micros // 1000_i64}ms" : "#{micros}µs"
+    Log.info("#{context.response.status_code} #{context.request.method} #{context.request.resource} #{took}")
+    failure
+  end
+end
+
+# `<form>` yalnız GET ve POST yollar: `_method=PUT` alanı metodu değiştirir.
+pub class OverrideMethodHandler < HTTPHandler
+  INSTANCE = new
+
+  def initialize
+  end
+
+  def call(context : HTTPContext) : Error?
+    if context.request.method == "POST"
+      body = context.params.body
+      return body if body.is_a?(Error)
+      wanted = (body["_method"]? || "").upcase
+      if wanted == "PUT" || wanted == "PATCH" || wanted == "DELETE"
+        context.request.method = wanted
+        context.invalidate_route_cache
+      end
+    end
+    call_next(context)
+  end
+end
+
+# `use "/api", handler`: handler yalnız o yolun altında koşar.
+pub class PathHandler < HTTPHandler
+  getter path_prefix : String
+  getter handler : HTTPHandler
+
+  def initialize(path : String, @handler : HTTPHandler)
+    prefix = path.rstrip('/')
+    prefix = prefix[0, prefix.bytesize - 2].rstrip('/') if prefix.ends_with?("/*")
+    prefix = "/" if prefix.empty?
+    invalid_path_prefix(path) if !path_starts_with_slash?(prefix) || prefix.includes?(":") || prefix.includes?("*")
+    @path_prefix = prefix
+  end
+
+  def call(context : HTTPContext) : Error?
+    return call_next(context) unless matches_path_prefix?(@path_prefix, context.request.path)
+    @handler.call(context)
+  end
+
+  # Sarılan handler zincire buradan devam eder.
+  def next=(following : HTTPHandler?) : HTTPHandler?
+    @handler.next = following
+    @next = following
+  end
+end

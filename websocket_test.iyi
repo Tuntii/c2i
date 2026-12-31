@@ -1,0 +1,133 @@
+# compat/websocket ve compat/http'nin `flush`ı, gerçek bağlantı üstünde.
+module websocket_test
+
+import std/http::{HTTP, Response}
+import std/io::{Memory}
+import std/slice::{Slice}
+import std/socket::{IyiSocket}
+import std/websocket::{Message, WebSocket}
+import compat/http::{HTTPContext, HTTPHandler, HTTPHeaders, HTTPRequest, HTTPServer, HTTPServerResponse, wire}
+import compat/websocket::{CloseCode, HTTPWebSocket, HTTPWebSocketHandler}
+
+class Ticker < HTTPHandler
+  getter ticks : Int32 = 0
+  getter ended : Bool = false
+
+  def call(context : HTTPContext) : Error?
+    path = context.request.path
+    return call_next(context) unless path == "/ticks" || path == "/forever"
+    defer @ended = true
+    context.response.content_type = "text/event-stream"
+    while path == "/forever" || @ticks < 3
+      @ticks += 1
+      context.response.print "data: #{@ticks}\n\n"
+      context.response.flush
+      sleep(path == "/forever" ? 5 : 60)
+    end
+    nil
+  end
+end
+
+def serving(first : HTTPHandler, &block : Int32 -> _) : Nil
+  server = HTTPServer.new([first] of HTTPHandler)
+  server.bind_tcp("127.0.0.1", 0)
+  group do |g|
+    g.spawn(unit: :same) { server.listen; 0 }
+    block.call(server.addresses[0].split(':').last.to_i)
+    server.close
+    0
+  end
+end
+
+def socket_to(port : Int32) : IyiSocket
+  made = IyiSocket.connect("127.0.0.1", port)
+  made.is_a?(IyiSocket) ? made : raise "no connection"
+end
+
+def read_from(socket : IyiSocket) : String
+  got = socket.read(4096)
+  got.is_a?(String) ? got : ""
+end
+
+test "flush sends what is written so far, then the rest" do
+  ticker = Ticker.new
+  serving(ticker) do |port|
+    client = socket_to(port)
+    client.write("GET /ticks HTTP/1.1\r\nHost: a\r\n\r\n")
+    seen = ""
+    until seen.includes?("data: 1")
+      seen += read_from(client)
+    end
+    assert(seen.includes?("Transfer-Encoding: chunked") && !seen.includes?("data: 3"))
+    assert_eq(1, ticker.ticks)
+    until (more = read_from(client)).empty?
+      seen += more
+    end
+    assert(seen.ends_with?("data: 3\n\n\r\n0\r\n\r\n"))
+    client.close
+    whole = HTTP.get("http://127.0.0.1:#{port}/yok")
+    assert(whole.is_a?(Response) && whole.status == 404)
+  end
+end
+
+test "an endless stream ends when the client leaves" do
+  ticker = Ticker.new
+  serving(ticker) do |port|
+    client = socket_to(port)
+    client.write("GET /forever HTTP/1.1\r\nHost: a\r\n\r\n")
+    read_from(client)
+    client.close
+    400.times { sleep(5) unless ticker.ended }
+    assert(ticker.ended)
+  end
+end
+
+test "a websocket talks, answers pings and closes with a code" do
+  said = [] of String
+  handler = HTTPWebSocketHandler.new(["v2", "v1"]) do |ws, context|
+    ws.send "hello #{context.request.path}"
+    ws.on_ping { |text| said << "ping #{text}" }
+    ws.on_binary { |bytes| ws.send bytes }
+    ws.on_close { |code, text| said << "#{code.value} #{text}" }
+    ws.on_message { |text| text == "bye" ? ws.close(CloseCode::GoingAway, "bye") : ws.send("#{text}!") }
+    nil
+  end
+  serving(handler) do |port|
+    ws = WebSocket.connect("ws://127.0.0.1:#{port}/chat", protocols: ["v1", "v2"])
+    if ws.is_a?(WebSocket)
+      assert_eq("v1", ws.protocol)
+      heard = [] of String
+      ws.ping("p")
+      ws.send("çay")
+      ws.send_binary("ab")
+      ws.send("bye")
+      while (got = ws.receive).is_a?(Message)
+        heard << (got.binary? ? "b:" : "") + got.data
+      end
+      assert_eq(["hello /chat", "çay!", "b:ab"], heard)
+      assert_eq({1001, "bye"}, {ws.close_code, ws.close_reason})
+    else
+      assert(false, "no handshake: #{ws}")
+    end
+    400.times { sleep(5) if said.size < 2 }
+    assert_eq(["ping p", "1001 "], said)
+  end
+end
+
+test "a handshake is refused as Crystal refuses it" do
+  handler = HTTPWebSocketHandler.new { |_, _| nil }
+  asked = {"Upgrade" => "WebSocket", "Connection" => "keep-alive, upgrade", "Sec-WebSocket-Version" => "8"}
+  said = ->(headers : Hash(String, String)) do
+    io = Memory.new
+    context = HTTPContext.new(HTTPRequest.new("GET", "/", HTTPHeaders.of(headers)), HTTPServerResponse.new(io))
+    handler.call(context)
+    context.response.close
+    wire(io)
+  end
+  old = said.call(asked)
+  assert_eq({426, "13"}, {old.status, old.headers["Sec-WebSocket-Version"]?})
+  asked["Sec-WebSocket-Version"] = "13"
+  assert_eq({400, "400 Bad Request\n"}, {said.call(asked).status, said.call(asked).body})
+  asked["Connection"] = "close"
+  assert_eq(404, said.call(asked).status)
+end

@@ -1,0 +1,234 @@
+# `spec`: Crystal'in `*_spec.cr` testlerini `*_test.iyi` olarak yazar.
+# Çevrilemeyen beklenti olduğu gibi kalır ve sayılır; derleyici de durdurur.
+module spec
+
+import std/text
+import std/regex::{Regex}
+import mask::{mask}
+import rules::{Rules}
+import convert::{braces, rewrite, used?}
+import exceptions::{exceptions}
+import packages::{Names}
+import mend::{with_import}
+
+GROUP  = Regex.new("^(\\s*)(?:(?:describe|context)\\s.*\\bdo|module\\s+[A-Z][A-Za-z0-9_:]*)\\s*$")
+IT     = Regex.new("^(\\s*)it\\s.*\\bdo\\s*$")
+NEEDS  = Regex.new("^\\s*require\\s+\"(?:\\.\\.?/(?:.*/)?([^/\"]+))?")
+AFTER  = Regex.new(" ((?:if|unless) .+)$")
+RAISES = Regex.new("^(\\s*(?:[a-z_][a-z0-9_]* = )?)expect_raises(?:\\s+([A-Z][A-Za-z0-9_:]*)|\\((.+)\\))(\\s*(?:do|\\{).*)$")
+SPREAD = Regex.new("^(\\s*)([^\\s.].*)\\.should eq\\((.*)$")
+SPLIT  = Regex.new("\\n\\s*\\.should\\b")
+SHOULD = Regex.new("^(\\s*)([^\\s.].*)\\.should(_not)?[ (]")
+
+pub struct Spec
+  getter text : String
+  getter tests : Int32
+  # Elle yazılacak satırların numaraları, çıktıda.
+  getter left : Array(Int32)
+
+  def initialize(@text : String, @tests : Int32, @left : Array(Int32))
+  end
+end
+
+# *reset*: projenin `Spec.before_each`i varsa her testin ilk satırı olur.
+pub def spec(name : String, source : String, rules : Rules, reset : Bool = false, packages : Array(Names) = [] of Names) : Spec
+  text = wired(braces(source))
+  code = mask(text).split("\n")
+  body = ["module #{name}", ""]
+  open = [] of String
+  tests = 0
+  depth = 0
+  waiting : String? = nil
+  text.split("\n").each_with_index do |line, index|
+    masked = code[index]
+    if masked.lstrip.starts_with?("require ") && (needs = NEEDS.match(line))
+      # `require "./spec_helper"`
+      from = needs[1]?
+      # `--in` ile: adlar tek tek import edilir, yardımcılar dosyanın içindedir.
+      body << "import #{from}::*" if from && packages.empty?
+      next
+    end
+    if (group = GROUP.match(masked)) && !fixture?(code, index)
+      open << group[1]
+      next
+    end
+    if (indent = open.last?) && masked.rstrip == "#{indent}end"
+      open.pop
+      next
+    end
+    cut = open.size * 2
+    line = line[cut..-1] if line.size >= cut && line[0, cut].blank?
+    if IT.match(masked)
+      margin = line.size - line.lstrip.size
+      line = line.sub("it ", "test ")
+      tests += 1
+      body << line
+      body << "#{" " * (margin + 2)}before_each" if reset
+      next
+    end
+    if raises = RAISES.match(line)
+      # Taklitte hata fırlar, değilse dönüş değeridir.
+      named = rules.throws? ? "raised" : "assert_error"
+      line = "#{raises[1]}#{named}(#{raises[2]? || raises[3]?})#{raises[4]}" unless named == "assert_error" && (raises[3]? || "").includes?(",")
+    end
+    if subject = waiting
+      # Birden çok satıra yazılmış `should eq(`: kapandığı yerde konu yazılır.
+      depth += level(line)
+      if depth == 0
+        line = "#{line.rstrip.chomp(")")}, #{subject})"
+        waiting = nil
+        if line.lstrip.starts_with?(",")
+          # `)` tek başına bir satırdaydı.
+          body[-1] = body[-1].rstrip.chomp(",") + line.lstrip
+          next
+        end
+      end
+      body << line
+      next
+    end
+    if (spread = SPREAD.match(line)) && level(line) > 0
+      waiting = spread[2]
+      depth = level(line)
+      body << "#{spread[1]}assert_eq(#{spread[3]}"
+      next
+    end
+    body << (expectation(line) || line)
+  end
+  joined = body.join("\n")
+  joined = exceptions(joined).text if rules.throws?
+  written, _ = rewrite(joined, rules, packages)
+  ["attempt", "throw"].each do |name|
+    written = with_import(written, "compat/exceptions", name) if used?(mask(written), name)
+  end
+  written = with_import(written, "compat/http", "json_text") if used?(mask(written), "json_text")
+  written = with_import(written, "compat/exceptions", "raised") if mask(written).includes?("raised(")
+  left = [] of Int32
+  mask(written).split("\n").each_with_index do |line, index|
+    left << index + 1 if line.includes?(".should") || line.includes?("expect_raises")
+  end
+  Spec.new(written, tests, left)
+end
+
+# İçinde test olmayan `module` testin kendi malzemesidir, düzleşmez.
+def fixture?(code : Array(String), index : Int32) : Bool
+  line = code[index]
+  return false unless line.lstrip.starts_with?("module ")
+  ends = "#{line[0, line.size - line.lstrip.size]}end"
+  at = index + 1
+  while at < code.size && code[at].rstrip != ends
+    return false if GROUP === code[at] || IT === code[at]
+    at += 1
+  end
+  true
+end
+
+# Satırın açık bıraktığı parantez sayısı.
+def level(line : String) : Int32
+  depth = 0
+  mask(line).each_char do |c|
+    depth += 1 if "([{".includes?(c.to_s)
+    depth -= 1 if ")]}".includes?(c.to_s)
+  end
+  depth
+end
+
+# `X.should eq(Y)` -> `assert_eq(Y, X)`. Satıra sığmayan beklentide nil.
+def expectation(line : String) : String?
+  masked = mask(line)
+  found = SHOULD.match(masked)
+  return nil unless found
+  indent = found[1]
+  subject = line[indent.size, found[2].size]
+  denied = !found[3]?.nil?
+  # `... if i == 0` satırın sonunda kalır.
+  if (tail = AFTER.match(masked)) && balanced?(tail[1])
+    kept = expectation(line[0...tail.begin].rstrip)
+    return kept ? "#{kept} #{line[tail.begin..-1].strip}" : nil
+  end
+  wanted = line[found.end - 1..-1].strip
+  return nil unless balanced?(subject) && balanced?(wanted)
+  wanted = bare(wanted)
+  matcher, _, given = wanted.partition(" ")
+  if (paren = wanted.index("(")) && paren < matcher.size
+    matcher = wanted[0...paren]
+    given = wanted[paren..-1]
+  end
+  given = bare(given.strip)
+  plain = denied || !["eq", "contain", "be_nil"].includes?(matcher)
+  subject = "(#{subject})" if plain && matcher != "eq" && loose?(subject)
+  said = case matcher
+         when "eq"         then return "#{indent}#{denied ? "assert_ne" : "assert_eq"}(#{given}, #{subject})"
+         when "be_nil"     then denied ? "!#{subject}.nil?" : (return "#{indent}assert_nil(#{subject})")
+         when "contain"    then denied ? "!#{subject}.includes?(#{given})" : (return "#{indent}assert_includes(#{subject}, #{given})")
+         when "be_true"    then "#{subject} == true"
+         when "be_false"   then "#{subject} == false"
+         when "be_truthy"  then "!!#{subject}"
+         when "be_falsey"  then "!#{subject}"
+         when "be_empty"   then "#{subject}.empty?"
+         when "start_with" then "#{subject}.starts_with?(#{given})"
+         when "end_with"   then "#{subject}.ends_with?(#{given})"
+         when "match"      then "#{given} === #{subject}"
+         when "be_a"       then "#{subject}.is_a?(#{given})"
+         when "be"
+           # `be > 3`; `be(x)` aynı nesne demektir.
+           given.starts_with?("<") || given.starts_with?(">") ? "#{subject} #{given}" : "#{subject} == #{given}"
+         else return nil
+         end
+  "#{indent}assert(#{denied && matcher != "be_nil" && matcher != "contain" ? "!(#{said})" : said})"
+end
+
+# Cevabı belleğe yazıp geri okuyan kalıp: uyum paketinde cevap zaten bellektedir,
+# `wire` onu telden geçmiş gibi okur.
+CONTEXT = Regex.new("\\n *io = IO::Memory\\.new\\n( *)response = HTTP::Server::Response\\.new\\(io\\)\\n *context = HTTP::Server::Context\\.new\\(([a-z_]+), response\\)")
+READ    = Regex.new("\\n *response\\.close\\n *io\\.rewind\\n( *(?:[a-z_]+ = )?)HTTP::Client::Response\\.from_io\\(io, decompress: [a-z]+\\)")
+
+def wired(text : String) : String
+  text = text.gsub(SPLIT, ".should")
+  text = text.gsub(", HTTP::Server::Response.new(IO::Memory.new))", ")")
+  made = ""
+  while found = CONTEXT.match(text)
+    rest = text[found.end..-1]
+    following = CONTEXT.match(rest)
+    part = following ? rest[0...following.begin] : rest
+    if read = READ.match(part)
+      made += text[0...found.begin] + "\n#{found[1]}context = HTTP::Server::Context.new(#{found[2]})" + part[0...read.begin] + "\n#{read[1]}wire(context)"
+      text = rest[read.end..-1]
+    else
+      # `io` başka yerde okunuyor: `HTTPServerResponse.new(io)` ona yazar.
+      made += text[0...found.end]
+      text = rest
+    end
+  end
+  made + text
+end
+
+# Nokta çağrısından önce parantez ister mi: `a + b`.
+def loose?(text : String) : Bool
+  depth = 0
+  quoted = false
+  mask(text).each_char do |c|
+    quoted = !quoted if c == '"'
+    depth += 1 if "([{".includes?(c.to_s)
+    depth -= 1 if ")]}".includes?(c.to_s)
+    return true if c == ' ' && depth == 0 && !quoted
+  end
+  false
+end
+
+# `(x)` -> `x`; `(a) + (b)` kalır.
+def bare(text : String) : String
+  return text unless text.starts_with?("(") && text.ends_with?(")")
+  inner = text[1...-1]
+  balanced?(inner) ? inner : text
+end
+
+# Parantezler kapanıyor ve hiçbir yerde eksiye düşmüyor.
+def balanced?(text : String) : Bool
+  depth = 0
+  mask(text).each_char do |c|
+    depth += 1 if "([{".includes?(c.to_s)
+    depth -= 1 if ")]}".includes?(c.to_s)
+    return false if depth < 0
+  end
+  depth == 0
+end

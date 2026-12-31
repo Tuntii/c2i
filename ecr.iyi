@@ -1,0 +1,62 @@
+# ECR şablonu -> iyi kodu. Crystal bunu derlerken yapar, iyi'de karşılığı yok.
+module ecr
+
+import std/text
+import std/regex::{Regex}
+
+DEF_TO_S = Regex.new("^(\\s*)ECR\\.def_to_s\\(?\\s*\"(?:#\\{__DIR__\\}/)?([^\"]+)\"\\)?\\s*$")
+
+# `<% %>`, `<%= %>`, `<%# %>`, `<%% %>`; `<%-` öndeki girintiyi, `-%>` satır sonunu atar.
+pub def ecr(template : String, io : String) : Array(String)
+  code = [] of String
+  at = 0
+  said = ""
+  while start = template.index("<%", at)
+    said += template[at...start]
+    if template[start, 3] == "<%%"
+      stop = template.index("%>", start) || raise "ECR: kapanmayan <%%"
+      said += "<%#{template[start + 3...stop]}%>"
+      at = stop + 2
+      next
+    end
+    stop = template.index("%>", start) || raise "ECR: kapanmayan <%"
+    inside = template[start + 2...stop]
+    at = stop + 2
+    if inside.starts_with?("-")
+      inside = inside[1..-1]
+      line = (said.rindex('\n') || -1) + 1
+      said = said[0...line] if said[line..-1].strip.empty?
+    end
+    if inside.ends_with?("-")
+      inside = inside[0...-1]
+      if (rest = template.index("\n", at)) && template[at...rest].strip.empty?
+        at = rest + 1
+      end
+    end
+    code << "#{io} << #{said.inspect}" unless said.empty?
+    said = ""
+    if inside.starts_with?("=")
+      code << "#{io} << (#{inside[1..-1].strip})"
+    elsif !inside.starts_with?("#")
+      inside.strip.split("\n").each { |one| code << one.strip }
+    end
+  end
+  said += template[at..-1] if at < template.size
+  code << "#{io} << #{said.inspect}" unless said.empty?
+  code
+end
+
+# `ECR.def_to_s "x.ecr"` -> yazılmış `to_s`. *templates*: yol -> metin.
+pub def with_templates(text : String, templates : Hash(String, String)) : String
+  return text unless text.includes?("ECR.def_to_s")
+  text.split("\n").map do |line|
+    found = DEF_TO_S.match(line)
+    path = found ? templates.keys.find { |one| one == found[2] || one.ends_with?("/#{found[2]}") } : nil
+    if found && path
+      pad = found[1]
+      (["#{pad}def to_s(io : IO) : Nil"] + ecr(templates[path], "io").map { |one| "#{pad}  #{one}" } + ["#{pad}end"]).join("\n")
+    else
+      line
+    end
+  end.join("\n")
+end

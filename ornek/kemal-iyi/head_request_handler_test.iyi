@@ -1,0 +1,30 @@
+module head_request_handler_test
+
+import compat/http::{HTTPRequest}
+
+import kemal::*
+import spec_helper::*
+
+test "implicitly handles GET endpoints, with Content-Length header" do
+  before_each
+  get "/" do
+    "hello"
+  end
+  request = HTTPRequest.new("HEAD", "/")
+  client_response = call_request_on_app(request)
+  assert_eq("", client_response.body)
+  assert_eq("5", client_response.headers["Content-Length"])
+end
+
+test "prefers explicit HEAD endpoint if specified" do
+  before_each
+  add_route("HEAD", "/") { "hello" }
+  get "/" do
+    raise "shouldn't be called!"
+  end
+  request = HTTPRequest.new("HEAD", "/")
+  client_response = call_request_on_app(request)
+  assert_eq("", client_response.body)
+  assert_eq("5", client_response.headers["Content-Length"])
+end
+

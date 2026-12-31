@@ -1,0 +1,49 @@
+module static_test
+
+import std/file::{File}
+import std/dir::{Dir}
+import std/file_utils::{FileUtils}
+import std/http::{Response}
+import compat/http::{HTTPContext, HTTPHeaders, HTTPRequest, wire}
+import compat/static::{StaticFiles}
+
+ROOT = File.tempfile("statik", "")
+
+def asked(path : String, headers : Hash(String, String) = {} of String => String, method : String = "GET") : Response
+  context = HTTPContext.new(HTTPRequest.new(method, path, HTTPHeaders.of(headers)))
+  StaticFiles.new(ROOT).call(context)
+  wire(context)
+end
+
+test "files of a folder are served" do
+  File.delete(ROOT)
+  Dir.mkdir_p(File.join(ROOT, "alt"))
+  File.write(File.join(ROOT, "alt/a.txt"), "0123456789")
+  File.write(File.join(File.dirname(ROOT), "#{File.basename(ROOT)}.sir"), "gizli")
+
+  whole = asked("/alt/a.txt")
+  assert_eq({200, "0123456789", "text/plain"}, {whole.status, whole.body, whole.headers["Content-Type"]})
+  tag = whole.headers["Etag"]
+  assert_eq(304, asked("/alt/a.txt", {"If-None-Match" => "\"x\", #{tag}"}).status)
+  assert_eq(304, asked("/alt/a.txt", {"If-Modified-Since" => whole.headers["Last-Modified"]}).status)
+
+  part = asked("/alt/a.txt", {"Range" => "bytes=2-4"})
+  assert_eq({206, "234", "bytes 2-4/10"}, {part.status, part.body, part.headers["Content-Range"]})
+  assert_eq("89", asked("/alt/a.txt", {"Range" => "bytes=-2"}).body)
+  assert_eq({416, 400}, {asked("/alt/a.txt", {"Range" => "bytes=10-"}).status, asked("/alt/a.txt", {"Range" => "bytes=4-2"}).status})
+
+  moved = asked("/alt?x=1")
+  assert_eq({302, "/alt/?x=1"}, {moved.status, moved.headers["Location"]})
+  assert(asked("/alt/").body.includes?("<a href=\"/alt/a.txt\">a.txt</a>"))
+
+  # Klasörün dışına çıkılmaz.
+  outside = "#{ROOT}.sir"
+  ["/..%2f#{File.basename(ROOT)}.sir", "/..%5c#{File.basename(ROOT)}.sir", "/alt/..%5c..%5c#{File.basename(ROOT)}.sir",
+   outside, "/#{outside}", "//#{outside}", outside.gsub("\\", "%5c"), "/%2f#{outside}"].each do |path|
+    assert(asked(path).body != "gizli")
+    assert(asked(path).status >= 300)
+  end
+  assert_eq({400, 404, 404}, {asked("/a%00b").status, asked("/yok").status, asked("/alt/a.txt", method: "POST").status})
+  FileUtils.rm_rf(ROOT)
+  File.delete("#{ROOT}.sir")
+end

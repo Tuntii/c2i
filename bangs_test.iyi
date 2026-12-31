@@ -1,0 +1,14 @@
+module bangs_test
+
+import bangs::{bangs, with_bangs}
+
+test "a mutation migrate dropped comes back" do
+  found = bangs(["def sort!\n  @xs.sort!\nend\n@xs.map! { |x| x + 1 }\nb.uniq!\na.sort!\na.sort"])
+  assert_eq("def sort!\n    @xs.sort!\n@xs = @xs.map { |x| x + 1 }\nb.uniq!\na.sort\n@ys.sort",
+    with_bangs("def sort\n    @xs.sort\n@xs.map { |x| x + 1 }\nb.uniq\na.sort\n@ys.sort", found))
+  assert_eq(["a.sort!"], found.unclear)
+end
+
+test "a project's own name is left to migrate" do
+  assert_eq("a.reverse", with_bangs("a.reverse", bangs(["def reverse!\nend\na.reverse!"])))
+end

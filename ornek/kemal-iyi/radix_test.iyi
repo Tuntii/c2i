@@ -1,0 +1,46 @@
+module radix_test
+
+import radix::{Tree}
+
+def tree(paths : Array(String)) : Tree(String)
+  made = Tree(String).new
+  paths.each { |path| made.add(path, path) }
+  made
+end
+
+test "static, named and glob keys, static first" do
+  t = tree(["/", "/users", "/users/:id", "/users/new", "/users/:id/edit", "/src/*file", "/src/*file/x"])
+  assert_eq(t.find("/").payload, "/")
+  assert_eq(t.find("/users").payload, "/users")
+  assert_eq(t.find("/users/").payload, "/users")
+  assert_eq(t.find("/users/new").payload, "/users/new")
+  assert_eq(t.find("/users/7").params, {"id" => "7"})
+  assert_eq(t.find("/users/7/edit").payload, "/users/:id/edit")
+  assert_eq(t.find("/src/a/b.c").params["file"], "a/b.c")
+  assert_nil(t.find("/yok").payload)
+  assert(!t.find("/users/7/yok").found?)
+end
+
+test "a shared prefix splits, bytes included" do
+  t = tree(["/abc", "/abd", "/ab", "/ş", "/ç", "/admin/*", "/administrators"])
+  ["/abc", "/abd", "/ab", "/ş", "/ç", "/administrators"].each { |path| assert_eq(t.find(path).payload, path) }
+  assert_nil(t.find("/a").payload)
+end
+
+test "a trailing slash and an empty glob are forgiven" do
+  t = tree(["/admin/*", "/users"])
+  assert_eq(t.find("/users/").payload, "/users")
+  assert_eq(t.find("/admin").params, {"" => ""})
+  assert_eq(t.find("/admin/").params, {"" => ""})
+end
+
+test "several names in one path" do
+  t = tree(["/:a/:b", "/:a/x/:c"])
+  assert_eq(t.find("/1/2").params, {"a" => "1", "b" => "2"})
+  assert_eq(t.find("/1/x/3").payload, "/:a/x/:c")
+end
+
+test "conflicts are panics" do
+  assert_panics("Duplicate trail") { tree(["/a", "/a"]) }
+  assert_panics("same level") { tree(["/", "/:id", "/:name/x"]) }
+end

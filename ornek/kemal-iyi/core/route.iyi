@@ -1,0 +1,51 @@
+# Rota, filtre bloğu ve onları kuran blokların cevabı.
+module core/route
+
+import compat/http::{HTTPContext}
+
+pub alias Answer = Proc(HTTPContext, String | Error)
+pub alias ScopedFilters = Hash(String, Array(FilterBlock))
+
+# Rotanın bloğu ne dönerse: metin gövdedir, `Error` Kemal'in `raise`i, kalan
+# her şey boş gövde.
+pub def answering(&block : HTTPContext -> T) : Answer forall T
+  ->(context : HTTPContext) do
+    given = block.call(context)
+    if given.is_a?(String)
+      given.as(String | Error)
+    elsif given.is_a?(Error)
+      given.as(String | Error)
+    else
+      "".as(String | Error)
+    end
+  end
+end
+
+pub class FilterBlock
+  @block : Answer
+  @shared : Bool
+
+  def initialize(@block : Answer, @shared : Bool = false)
+  end
+
+  # Birkaç yola birden yazılmış: `before_all ["/a", "/a/*"]`, istek başına bir kez koşar.
+  def shared? : Bool
+    @shared
+  end
+
+  def call(context : HTTPContext) : Error?
+    given = @block.call(context)
+    given.is_a?(Error) ? given : nil
+  end
+end
+
+pub class Route
+  getter method : String
+  getter path : String
+  getter handler : Answer
+  # Bu rotayı koruyan `Router` filtreleri.
+  getter filters : ScopedFilters?
+
+  def initialize(@method : String, @path : String, @handler : Answer, @filters : ScopedFilters? = nil)
+  end
+end

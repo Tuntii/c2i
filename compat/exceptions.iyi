@@ -1,0 +1,145 @@
+# Crystal'in exception'ları iyi'nin panic'i üstünde: `throw` hatayı fırlatır,
+# `attempt` onu türüyle geri verir. `convert` bunu, projede `rescue` varsa
+# çıktıya kopyalar.
+module compat/exceptions
+
+pub class Exception
+  @said : String?
+  getter cause : Exception?
+
+  def initialize(message : String? = nil, @cause : Exception? = nil)
+    @said = message
+  end
+
+  def message : String
+    @said || self.class.to_s
+  end
+
+  # `hata.class <= Tür`: iyi'de sınıflar karşılaştırılamaz, özel tür de
+  # buradan adıyla anılamaz; soy metin olarak sorulur.
+  def self.catches?(ex : Exception) : Bool
+    ex.kinds.includes?({{ @type.stringify }})
+  end
+
+  def kinds : Array(String)
+    {{ [@type.stringify] + @type.ancestors.map { |one| one.stringify } }}
+  end
+
+  # shortcut: iyi'nin panic'i izini vermez; verdiğinde burayı doldur.
+  def backtrace? : Array(String)?
+    nil
+  end
+
+  def backtrace : Array(String)
+    [] of String
+  end
+end
+
+impl Error for Exception
+  def message : String
+    @said || self.class.to_s
+  end
+end
+
+# `throw` değil, panic: std'nin ya da çalışma zamanının kendi hatası. Türü
+# yalnız metnidir, o yüzden kütüphane hatası bekleyen `rescue` onu da yakalar.
+pub class Foreign < Exception
+end
+
+pub class ArgumentError < Exception
+end
+
+pub class IndexError < Exception
+end
+
+pub class KeyError < Exception
+end
+
+pub class RuntimeError < Exception
+end
+
+pub class NotImplementedError < Exception
+end
+
+pub class TypeCastError < Exception
+end
+
+pub class OverflowError < Exception
+end
+
+pub class IOError < Exception
+end
+
+pub class EOFError < IOError
+end
+
+pub class FileError < IOError
+end
+
+pub class FileNotFoundError < FileError
+end
+
+pub class JSONError < Exception
+end
+
+pub class FormDataError < Exception
+end
+
+pub class MultipartError < Exception
+end
+
+pub class URIError < Exception
+end
+
+pub class TimeError < Exception
+end
+
+# Panic yalnız metin taşır: metne numara konur, nesne burada bekler.
+# shortcut: kilitsiz, tek iş parçacığı içindir; `unit: :new` ile fırlatılacaksa kilit ister.
+class Pending
+  INSTANCE = new
+  @thrown = {} of String => Exception
+  @count = 0
+  # Süren `attempt` sayısı: sıfırsa hatayı yakalayacak kimse yoktur.
+  property depth : Int32 = 0
+
+  def put(error : Exception) : String
+    @count += 1
+    key = "#{error.message} [#{error.class} #{@count}]"
+    @thrown[key] = error
+    key
+  end
+
+  def take(text : String) : Exception
+    return Foreign.new(text) unless error = @thrown[text]?
+    @thrown.delete(text)
+    error
+  end
+end
+
+pub def throw(error : Exception) : NoReturn
+  text = Pending::INSTANCE.put(error)
+  # Yakalayanı yoksa program biter ve nedenini yazar; varsa stderr susar.
+  raise text if IyiScheduler.current.proc.nil? || Pending::INSTANCE.depth == 0
+  IyiScheduler.panic_current(text)
+end
+
+pub def attempt(&block : -> T) : T | Exception forall T
+  Pending::INSTANCE.depth += 1
+  found = group { |g| g.spawn(unit: :same) { block.call }.value }
+  Pending::INSTANCE.depth -= 1
+  found.is_a?(Panicked) ? Pending::INSTANCE.take(found.text) : found
+end
+
+# Crystal'in `expect_raises`i: testte, beklenen hata fırlamadıysa durdurur.
+pub def raised(type : T.class, said : String? = nil, &block : -> _) : T forall T
+  found = attempt { block.call; nil }
+  raise "#{type} bekleniyordu, hata çıkmadı" if found.nil?
+  # Kütüphanenin panic'i türsüzdür; `rescue`da olduğu gibi kütüphane hatası sayılır.
+  {% if %w[ArgumentError IndexError KeyError OverflowError TypeCastError IOError FileError JSONError URIError TimeError].any? { |one| T.name.ends_with?("::" + one) } %}
+    found = T.new(found.message) if found.is_a?(Foreign)
+  {% end %}
+  raise "#{type} bekleniyordu, #{found.class}: #{found.message}" unless found.is_a?(T)
+  raise "#{said.inspect} bekleniyordu: #{found.message.inspect}" if said && !found.message.includes?(said)
+  found
+end

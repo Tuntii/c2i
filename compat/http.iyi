@@ -1,0 +1,895 @@
+@[Unsafe("`HTTPOutput`, `IyiIO`nun işaretçiyle yazan yüzüdür")]
+# Crystal'in `HTTP::Server` şekli, iyi'nin std/http'si üstünde: handler
+# zinciri, `Context`, isteğin ve yazılabilir cevabın Crystal'deki yüzü.
+# `convert` bunu çıktıya kopyalar.
+module compat/http
+
+import std/json::{JSON}
+import std/http::{HTTP, HTTPError, Request, Response, Server, TlsStream}
+import std/socket::{IyiSocket, SocketError}
+import std/uri::{Params, URI}
+import std/regex::{Regex}
+import std/text
+import std/cookie::{Cookie}
+import std/slice::{Slice}
+import std/io::{Memory}
+import std/mime::{MIME}
+import std/signal::{Signal}
+import std/time::{Time}
+
+# Büyük küçük harf ayırmayan, bir ada birden çok değer tutan başlıklar.
+pub class HTTPHeaders
+  @rows : Array(Tuple(String, String))
+
+  def initialize
+    @rows = [] of Tuple(String, String)
+  end
+
+  # Crystal'de `HTTP::Headers{"A" => "b"}`.
+  def self.of(given : Hash(String, String)) : HTTPHeaders
+    made = HTTPHeaders.new
+    given.each { |name, value| made.add(name, value) }
+    made
+  end
+
+  # Birden çok satırı olan başlık, Crystal'de olduğu gibi virgülle birleşir.
+  def []?(name : String) : String?
+    found = nil.as(String?)
+    @rows.each do |row|
+      next unless HTTP.same_name?(row[0], name)
+      found = found ? "#{found},#{row[1]}" : row[1]
+    end
+    found
+  end
+
+  def [](name : String) : String
+    self[name]? || raise "Missing header: #{name}"
+  end
+
+  def []=(name : String, value : String) : String
+    delete(name) if has_key?(name)
+    @rows << {name, value}
+    value
+  end
+
+  def add(name : String, value : String) : Nil
+    @rows << {name, value}
+  end
+
+  def has_key?(name : String) : Bool
+    @rows.any? { |row| HTTP.same_name?(row[0], name) }
+  end
+
+  def delete(name : String) : Nil
+    @rows = @rows.reject { |row| HTTP.same_name?(row[0], name) }
+  end
+
+  # Virgülle ayrılmış değerde, harf ayırmadan.
+  def includes_word?(name : String, word : String) : Bool
+    (self[name]? || "").split(',').any? { |one| HTTP.same_name?(one.strip, word) }
+  end
+
+  def merge_in_place(other : Hash(String, String)) : Nil
+    other.each { |name, value| self[name] = value }
+  end
+
+  def each(& : String, String -> Nil) : Nil
+    @rows.each { |row| yield row[0], row[1] }
+  end
+
+  # Bir ad birden çok satırda mı.
+  def repeated? : Bool
+    at = 1
+    while at < @rows.size
+      before = 0
+      while before < at
+        return true if HTTP.same_name?(@rows[before][0], @rows[at][0])
+        before += 1
+      end
+      at += 1
+    end
+    false
+  end
+end
+
+# İsteğin gövdesi: `IO` gibi okunur, Crystal'in `IO::Sized`ı gibi kalanını bilir.
+pub class HTTPBody < Memory
+  def initialize(text : String)
+    super(text)
+  end
+
+  def read_remaining : Int32
+    size - pos.to_i32
+  end
+
+  # Okunmamış baytlar, ilerlemeden.
+  def peek : Slice(UInt8)?
+    Slice(UInt8).of(to_s)[pos.to_i32, read_remaining]
+  end
+end
+
+# İstek, Crystal'deki yüzüyle: başlıklar harf ayırmaz, metot değişebilir.
+TAG = Regex.new("(?:W/)?\"[^\"]*\"")
+
+# `URI::Params`. iyi'ninki struct: `istek.query["a"] = "b"` kopyaya yazar ve kaybolur.
+pub class HTTPParams
+  @all : Params
+
+  def initialize(@all : Params = Params.new)
+  end
+
+  def self.parse(text : String) : HTTPParams
+    HTTPParams.new(Params.parse(text))
+  end
+
+  def [](key : String) : String
+    @all[key]
+  end
+
+  def []?(key : String) : String?
+    @all[key]?
+  end
+
+  def []=(key : String, value : String) : Nil
+    @all[key] = value
+  end
+
+  def add(key : String, value : String) : Nil
+    @all.add(key, value)
+  end
+
+  def fetch_all(key : String) : Array(String)
+    @all.fetch_all(key)
+  end
+
+  def fetch(key : String, default : T) : String | T forall T
+    @all[key]? || default
+  end
+
+  def has_key?(key : String) : Bool
+    @all.has_key?(key)
+  end
+
+  def delete(key : String) : String?
+    (gone = @all.delete(key)) ? gone.first? : nil
+  end
+
+  def size : Int32
+    @all.size
+  end
+
+  def empty? : Bool
+    @all.empty?
+  end
+
+  def each(& : (String, String) -> Nil) : Nil
+    @all.each { |name, value| yield name, value }
+  end
+
+  def to_h : Hash(String, String)
+    made = {} of String => String
+    each { |name, value| made[name] = value unless made.has_key?(name) }
+    made
+  end
+
+  def to_s : String
+    @all.to_s
+  end
+end
+
+pub class HTTPRequest
+  getter raw : Request
+  property method : String
+  @headers : HTTPHeaders? = nil
+  @text : String? = nil
+  @body : HTTPBody? = nil
+
+  def initialize(@raw : Request)
+    @method = @raw.method
+  end
+
+  # Crystal'in `HTTP::Request.new(method, resource, headers, body)`'si.
+  def initialize(@method : String, resource : String, headers : HTTPHeaders? = nil, body : String | IyiIO | Nil = nil)
+    body = body.read_all if body.is_a?(IyiIO)
+    path, mark, query = resource.partition("?")
+    @raw = Request.new(@method, path, mark.empty? ? nil : query, {} of String => String, body || "")
+    given = headers || HTTPHeaders.new
+    given["Content-Length"] = body.bytesize.to_s if body && !given.has_key?("Content-Length") && !given.has_key?("Transfer-Encoding")
+    @headers = given
+  end
+
+  def path : String
+    @raw.path
+  end
+
+  def query : String?
+    @raw.query
+  end
+
+  def resource : String
+    (asked = query) ? "#{path}?#{asked}" : path
+  end
+
+  def query_params : HTTPParams
+    HTTPParams.parse(query || "")
+  end
+
+  def headers : HTTPHeaders
+    @headers ||= HTTPHeaders.of(@raw.headers)
+  end
+
+  def if_none_match : Array(String)?
+    entity_tags("If-None-Match")
+  end
+
+  def if_match : Array(String)?
+    entity_tags("If-Match")
+  end
+
+  private def entity_tags(name : String) : Array(String)?
+    given = headers[name]?
+    return nil unless given
+    return ["*"] if given.strip == "*"
+    tags = [] of String
+    given.scan(TAG) { |found| tags << found[0] }
+    tags
+  end
+
+  # Gövdeyi en çok *limit* bayt okur; okunamadıysa nedenini döndürür.
+  def read_body(limit : Int64) : String | Cancelled | SocketError | HTTPError
+    if known = @text
+      return known
+    end
+    got = @raw.body_io.read_all(limit)
+    @text = got if got.is_a?(String)
+    got
+  end
+
+  # Gövdesiz istekte nil; okunan bayt tükenir. Okunamayan gövdede panic
+  # eder, hatayı değer olarak isteyen `read_body` çağırır.
+  def body : HTTPBody?
+    if known = @body
+      return known
+    end
+    got = read_body(@raw.body_io.limit)
+    raise got.message unless got.is_a?(String)
+    @body = HTTPBody.new(got) unless got.empty?
+  end
+end
+
+# `HTTP::Status`: Crystal'de de enum'dur, `:not_found` ona dönüşür.
+pub enum HTTPStatus
+  CONTINUE = 100
+  SWITCHING_PROTOCOLS = 101
+  OK = 200
+  CREATED = 201
+  ACCEPTED = 202
+  NO_CONTENT = 204
+  PARTIAL_CONTENT = 206
+  MOVED_PERMANENTLY = 301
+  FOUND = 302
+  SEE_OTHER = 303
+  NOT_MODIFIED = 304
+  TEMPORARY_REDIRECT = 307
+  PERMANENT_REDIRECT = 308
+  BAD_REQUEST = 400
+  UNAUTHORIZED = 401
+  FORBIDDEN = 403
+  NOT_FOUND = 404
+  METHOD_NOT_ALLOWED = 405
+  NOT_ACCEPTABLE = 406
+  REQUEST_TIMEOUT = 408
+  CONFLICT = 409
+  GONE = 410
+  PAYLOAD_TOO_LARGE = 413
+  UNSUPPORTED_MEDIA_TYPE = 415
+  RANGE_NOT_SATISFIABLE = 416
+  IM_A_TEAPOT = 418
+  UPGRADE_REQUIRED = 426
+  UNPROCESSABLE_ENTITY = 422
+  TOO_MANY_REQUESTS = 429
+  INTERNAL_SERVER_ERROR = 500
+  NOT_IMPLEMENTED = 501
+  BAD_GATEWAY = 502
+  SERVICE_UNAVAILABLE = 503
+  GATEWAY_TIMEOUT = 504
+
+  def code : Int32
+    value
+  end
+
+  def description : String
+    HTTP.reason_for(value)
+  end
+
+  def informational? : Bool
+    value >= 100 && value < 200
+  end
+
+  def success? : Bool
+    value >= 200 && value < 300
+  end
+
+  def redirection? : Bool
+    value >= 300 && value < 400
+  end
+
+  def client_error? : Bool
+    value >= 400 && value < 500
+  end
+
+  def server_error? : Bool
+    value >= 500 && value < 600
+  end
+end
+
+# `HTTP::Cookies`: aynı adın sonuncusu kalır.
+pub class HTTPCookies
+  @rows : Hash(String, Cookie)
+
+  def initialize
+    @rows = {} of String => Cookie
+  end
+
+  def <<(cookie : Cookie) : self
+    @rows[cookie.name] = cookie
+    self
+  end
+
+  def []=(name : String, value : String) : String
+    self << Cookie.new(name, value)
+    value
+  end
+
+  def []?(name : String) : Cookie?
+    @rows[name]?
+  end
+
+  def [](name : String) : Cookie
+    self[name]? || raise "Missing cookie: #{name}"
+  end
+
+  def empty? : Bool
+    @rows.empty?
+  end
+
+  def size : Int32
+    @rows.size
+  end
+
+  def each(& : Cookie -> Nil) : Nil
+    @rows.each { |_, cookie| yield cookie }
+  end
+end
+
+# Cevabın kendi çıkışı; ara katman `response.output=` ile önüne geçebilir.
+pub class HTTPOutput < IyiIO
+  def initialize(@response : HTTPServerResponse)
+    super(-1_i64, 1)
+  end
+
+  def write(bytes : Pointer(UInt8), count : Int32) : Nil
+    @response.keep(String.new(Slice(UInt8).new(bytes, count)))
+  end
+
+  # Yazılmış gövdeyi atar.
+  def reset : Nil
+    @response.clear_body
+  end
+
+  def flush : Nil
+    @response.ship
+  end
+
+  def close : Nil
+    @response.finish
+  end
+end
+
+# `HTTP::Client::Response#status_code`.
+pub trait ClientResponse
+  def status_code : Int32
+    status
+  end
+end
+
+impl ClientResponse for Response
+end
+
+# Gövdesi biriktirilir, zincir bitince gönderilir; sunucuda ilk `flush`tan
+# sonrası parça parça gider.
+# shortcut: `flush` çağırmayan uzun gövde bellekte birikir; büyük dosya için `Response`un `source`una bağla.
+pub class HTTPServerResponse
+  property status_code : Int32 = 200
+  property attachment : HTTPAttachment? = nil
+  getter headers : HTTPHeaders = HTTPHeaders.new
+  @closed : Bool = false
+  @parts : Array(String) = [] of String
+  @output : IyiIO? = nil
+  @cookies : HTTPCookies? = nil
+  @io : IyiIO? = nil
+  @client : IyiSocket? = nil
+  @asked : Request? = nil
+  @live : Bool = false
+  @chunked : Bool = false
+  # Yükseltilmiş bağlantının işi: soket ve istekten sonra okunmuş baytlar.
+  getter upgrade_handler : Proc(IyiSocket | TlsStream, String, Nil)? = nil
+
+  def initialize
+  end
+
+  # Kapanınca *io*'ya telden geçecek hâliyle yazılır.
+  def initialize(@io : IyiIO)
+  end
+
+  # `flush` buraya yazar: *client*, *asked* isteğinin geldiği bağlantı.
+  def attach(@client : IyiSocket, @asked : Request) : Nil
+  end
+
+  # Crystal'de blok `IO` alır, burada soketi.
+  def upgrade(&block : (IyiSocket | TlsStream, String) -> Nil) : Nil
+    raise "Can't upgrade: the response was already sent" if wrote_headers?
+    @upgrade_handler = block
+    # Sunucuda başlıkları `Server.handle` yazar.
+    sent?(Server.format_head(to_response, false, false, nil, false, true)) if @io
+  end
+
+  private def sent?(text : String) : Bool
+    if client = @client
+      return !client.closed? && client.write(text).is_a?(Int32)
+    end
+    if io = @io
+      io.write(text.to_unsafe, text.bytesize)
+    end
+    true
+  end
+
+  def status : HTTPStatus
+    HTTPStatus.new(@status_code)
+  end
+
+  def status=(status : HTTPStatus) : HTTPStatus
+    @status_code = status.code
+    status
+  end
+
+  def cookies : HTTPCookies
+    @cookies ||= HTTPCookies.new
+  end
+
+  def output : IyiIO
+    @output || HTTPOutput.new(self)
+  end
+
+  def output=(io : IyiIO) : IyiIO
+    @output = io
+  end
+
+  # `HTTPOutput` için: araya giren çıkışa uğramadan yazar ve kapatır.
+  def keep(text : String) : Nil
+    @parts << text unless @closed || text.empty?
+  end
+
+  def finish : Nil
+    return if @closed
+    if live?
+      shipped?
+      sent?("0\r\n\r\n") if @chunked
+    elsif @io && @upgrade_handler.nil?
+      sent?(Server.format_response(to_response, head: false, close: @headers["Connection"]? == "close"))
+    end
+    @closed = true
+  end
+
+  # Birikeni bağlantıya yazar, ilk seferinde başlıklarla. Bağlantısı olmayan
+  # (testteki) ve HTTP/2 cevabı bütün gönderilir. İstemci gittiyse panic:
+  # sonsuz döngüdeki akış ancak öyle biter.
+  # shortcut: akıştan sonra bağlantı kapanır; keep-alive gerekirse `Response.stream`e bağla.
+  def ship : Nil
+    raise "The client went away" unless shipped?
+  end
+
+  private def shipped? : Bool
+    return true if @closed || (@client.nil? && @io.nil?)
+    headless = false
+    version = "HTTP/1.1"
+    if asked = @asked
+      headless = HTTP.same_name?(asked.method, "HEAD")
+      version = asked.version
+    end
+    return true if version == "HTTP/2"
+    bodiless = headless || HTTP.bodiless?(@status_code)
+    unless @live
+      @live = true
+      @chunked = !bodiless && version != "HTTP/1.0" && !@headers.has_key?("Content-Length")
+      return false unless sent?(Server.format_head(to_response, headless, true, nil, @chunked))
+    end
+    text = body
+    clear_body
+    return true if bodiless || text.empty?
+    sent?(@chunked ? "#{text.bytesize.to_s(16)}\r\n#{text}\r\n" : text)
+  end
+
+  # Cevap `flush` ile yola çıktı mı?
+  def live? : Bool
+    @live
+  end
+
+  # Araya giren çıkışı kapatmak da cevabı kapatır.
+  def closed? : Bool
+    return true if @closed
+    (io = @output) ? io.closed? : false
+  end
+
+  # `flush`suz cevap bütün gönderilir: başlıklar kapanana kadar yoldadır.
+  def wrote_headers? : Bool
+    @closed || live? || !@upgrade_handler.nil?
+  end
+
+  # Durum, başlık ve gövdeyi siler.
+  def reset : Nil
+    @status_code = 200
+    @headers = HTTPHeaders.new
+    @cookies = nil
+    @output = nil
+    @closed = false
+    clear_body
+  end
+
+  # Yazılanları atar, durumu ve adını yazıp cevabı kapatır.
+  def respond_with_status(status : HTTPStatus, message : String? = nil) : Nil
+    reset
+    self.status = status
+    self.content_type = "text/plain"
+    print "#{status.code} #{message || status.description}\n"
+    close
+  end
+
+  def respond_with_status(status : Int32, message : String? = nil) : Nil
+    respond_with_status(HTTPStatus.new(status), message)
+  end
+
+  def redirect(location : String | URI, status : HTTPStatus = HTTPStatus.new(302)) : Nil
+    self.status = status
+    @headers["Location"] = location.to_s
+  end
+
+  def content_type : String?
+    @headers["Content-Type"]?
+  end
+
+  def content_type=(value : String) : String
+    @headers["Content-Type"] = value
+  end
+
+  def content_length=(size : Int32 | Int64) : Int32 | Int64
+    @headers["Content-Length"] = size.to_s
+    size
+  end
+
+  # Kapanmış cevaba yazılan atılır, Crystal'de olduğu gibi.
+  def print(text : String) : Nil
+    return keep(text) unless out_io = @output
+    out_io.write(text.to_unsafe, text.bytesize) unless @closed
+  end
+
+  def write(slice : Slice(UInt8)) : Nil
+    print String.new(slice)
+  end
+
+  def puts(text : String = "") : Nil
+    print text
+    print "\n"
+  end
+
+  def <<(text : String) : self
+    print text
+    self
+  end
+
+  def flush : Nil
+    if io = @output
+      io.flush
+    end
+    ship
+  end
+
+  def close : Nil
+    return if @closed
+    # Araya giren çıkış kapanırken başlık yazabilir, sonra `finish`e iner.
+    if io = @output
+      io.close
+    end
+    finish
+  end
+
+  # Yazılmış gövdeyi atar; başlıklar ve durum kalır.
+  def clear_body : Nil
+    @parts = [] of String
+  end
+
+  def body : String
+    @parts.size == 1 ? @parts[0] : @parts.join("")
+  end
+
+  def to_response : Response
+    takeover = @upgrade_handler
+    # `add_header` her başlıkta öncekileri arar ve tekrar tablosu kurar.
+    given = {} of String => String
+    repeated = @headers.repeated?
+    @headers.each { |name, value| given[name] = value } unless repeated
+    answer = takeover ? Response.upgrade(given, &takeover) : Response.new(@status_code, body, given)
+    @headers.each { |name, value| answer.add_header(name, value) } if repeated
+    if cookies = @cookies
+      cookies.each { |cookie| answer.add_header("Set-Cookie", cookie.to_set_cookie) }
+    end
+    answer
+  end
+end
+
+# Çatının `HTTP::Server::Context`'i yeniden açıp eklediği alanların yeri:
+# iyi'de başkasının türüne alan eklenmez. Metotlar için trait yaz,
+# `impl Trait for HTTPContext` de, durumu `attachment`ta tut.
+pub abstract class HTTPAttachment
+end
+
+pub class HTTPContext
+  getter request : HTTPRequest
+  getter response : HTTPServerResponse = HTTPServerResponse.new
+  property attachment : HTTPAttachment? = nil
+
+  def initialize(@request : HTTPRequest)
+  end
+
+  def initialize(@request : HTTPRequest, @response : HTTPServerResponse)
+  end
+
+  def initialize(request : Request)
+    @request = HTTPRequest.new(request)
+  end
+end
+
+# Crystal'de `include HTTP::Handler`, burada üst sınıf. Crystal'de zincirden
+# yukarı çıkan exception burada dönen `Error`: `call_next(context)!`.
+pub abstract class HTTPHandler
+  property next : HTTPHandler? = nil
+
+  abstract def call(context : HTTPContext) : Error?
+
+  def call_next(context : HTTPContext) : Error?
+    if following = @next
+      return following.call(context)
+    end
+    context.response.status_code = 404
+    context.response.content_type = "text/plain"
+    context.response.print "404 Not Found\n"
+    nil
+  end
+end
+
+# Zinciri bağlar, ilk halkayı verir.
+pub def link(handlers : Array(HTTPHandler)) : HTTPHandler
+  raise "You must specify at least one HTTP Handler." if handlers.empty?
+  handlers.each_with_index { |handler, index| handler.next = handlers[index + 1]? }
+  handlers[0]
+end
+
+# Zincirin karşılamadığı hata 500 olur, Crystal'in sunucusunda olduğu gibi.
+pub def answer(first : HTTPHandler, request : Request, client : IyiSocket? = nil) : Response
+  context = HTTPContext.new(request)
+  context.response.attach(client, request) if client
+  if failure = first.call(context)
+    STDERR.puts "Unhandled error in the handler chain: #{failure.message}"
+    client.close if client && context.response.live?
+    return Response.new(500, "500 Internal Server Error\n", {"Content-Type" => "text/plain"})
+  end
+  context.response.close
+  # Kapanan bağlantıya sunucu bir daha yazmaz.
+  client.close if client && context.response.live?
+  context.response.to_response
+end
+
+# `HTTP::Server`. Bütün istekler `listen`i çağıran iş parçacığında döner: uygulamanın
+# modül durumu kilitsiz kullanılır, Crystal'in tek iş parçacıklı sunucusunda olduğu gibi.
+# shortcut: tek adres dinlenir ve TLS yok, gerekince `Server.handle`ın `tls:`ine bağla.
+pub class HTTPServer
+  ENDINGS = [] of Proc(Nil)
+
+  # `Process.on_terminate`: SIGINT ve SIGTERM'de, sunucu dinlerken çalışır.
+  def self.on_terminate(&block : -> _) : Nil
+    ENDINGS << -> { block.call; nil }
+  end
+
+  getter handlers : Array(HTTPHandler)
+  @listener : IyiSocket? = nil
+  @closed : Bool = false
+
+  def initialize(@handlers : Array(HTTPHandler))
+  end
+
+  def bind_tcp(host : String, port : Int32, reuse_port : Bool = false) : String
+    raise "Already bound" if @listener
+    listener = IyiSocket.listen(host, port)
+    @listener = listener
+    addresses[0]
+  end
+
+  def bind_tcp(port : Int32, reuse_port : Bool = false) : String
+    bind_tcp("127.0.0.1", port, reuse_port)
+  end
+
+  # Crystal'de `Socket::Address`, burada metni.
+  def addresses : Array(String)
+    return [] of String unless listener = @listener
+    host = listener.local_address
+    ["#{host.includes?(":") ? "[#{host}]" : host}:#{listener.local_port}"]
+  end
+
+  def each_address(& : String -> _) : Nil
+    addresses.each { |address| yield address }
+  end
+
+  def closed? : Bool
+    @closed
+  end
+
+  def listening? : Bool
+    !@closed && !@listener.nil?
+  end
+
+  # Dinleyen kapanır, `listen` döner; işlenmekte olan istekler biter.
+  def close : Nil
+    @closed = true
+    if listener = @listener
+      listener.close
+    end
+  end
+
+  def listen : Nil
+    listener = @listener || raise "Can't start server with no sockets to listen to"
+    first = link(@handlers)
+    busy = 0
+    handler = ->(request : Request, client : IyiSocket) do
+      busy += 1
+      defer busy -= 1
+      answer(first, request, client)
+    end
+    group do |g|
+      unless ENDINGS.empty?
+        g.spawn(unit: :same) do
+          Signal.each(Signal::INT, Signal::TERM) { |_| ENDINGS.each(&.call) }
+          0
+        end
+      end
+      while !listener.closed?
+        case client = listener.accept
+        in Cancelled   then break
+        in SocketError then sleep(5)
+        in IyiSocket   then attend(g, client, handler, listener)
+        end
+      end
+      while busy > 0
+        sleep(10)
+      end
+      # Son cevabın yazılmasına pay; boşta bekleyen bağlantılar kesilir.
+      sleep(10)
+      g.cancel_children
+      0
+    end
+  end
+end
+
+# Kendi `group`u: bir bağlantının panic'i sunucuyu düşürmez.
+def attend(g : IyiGroup, client : IyiSocket, handler : Proc(Request, IyiSocket, Response), listener : IyiSocket) : Nil
+  g.spawn(unit: :same) do
+    group do |own|
+      own.spawn(unit: :same) { Server.handle(client, ->(request : Request) { handler.call(request, client) }, listener, stream_bodies: true, timeout_ms: 60000, request_timeout_ms: Server::REQUEST_TIMEOUT); 0 }.value
+      0
+    end
+    0
+  end
+end
+
+# `HTTP.format_time` ve `HTTP.parse_time`
+pub class HTTPDate
+  def self.format(time : Time) : String
+    time.to_rfc1123
+  end
+
+  def self.parse(text : String) : Time?
+    read = Time.parse_rfc1123(text)
+    read.is_a?(Time) ? read : nil
+  end
+end
+
+# `MIME.from_filename`
+pub class FileType
+  def self.from_filename?(name : String) : String?
+    name.includes?(".") ? MIME.from_extension?(name) : nil
+  end
+
+  def self.from_filename(name : String, default : String) : String
+    from_filename?(name) || default
+  end
+end
+
+# Testler için: cevap telden geçmiş gibi yazılıp okunur.
+pub def wire(context : HTTPContext) : Response
+  head = context.request.method == "HEAD"
+  context.response.close
+  close = context.response.headers["Connection"]? == "close"
+  read = HTTP.parse_response(Server.format_response(context.response.to_response, head: head, close: close), head)
+  raise "unreadable response" unless read.is_a?(Response)
+  read
+end
+
+pub def wire(io : Memory) : Response
+  read = HTTP.parse_response(io.to_s, false)
+  raise "unreadable response" unless read.is_a?(Response)
+  read
+end
+
+# `x.to_json`. iyi'nin `std/json`ı `{ad: "x"}` yazamaz; bu, içinde o olan
+# Array ve Hash'i de yazar, kalanı `std/json`a bırakır.
+pub def json_text(value : T) : String forall T
+  String.build { |io| write_json(value, io) }
+end
+
+def write_json(value : T, io : String::Builder) : Nil forall T
+  {% if T.union? %}
+    {% for one in T.union_types %}
+      return write_json(value, io) if value.is_a?({{ one }})
+    {% end %}
+    raise "unreachable"
+  {% elsif T < NamedTuple %}
+    io << "{"
+    {% for key, at in T.keys %}
+      {% if at > 0 %}
+        io << ","
+      {% end %}
+      write_json_string({{ key.stringify }}, io)
+      io << ":"
+      write_json(value[{{ key.symbolize }}], io)
+    {% end %}
+    io << "}"
+  {% elsif T < Array %}
+    io << "["
+    value.each_with_index do |one, at|
+      io << "," if at > 0
+      write_json(one, io)
+    end
+    io << "]"
+  {% elsif T < Hash %}
+    io << "{"
+    first = true
+    value.each do |key, one|
+      io << "," unless first
+      first = false
+      write_json_string(key.to_s, io)
+      io << ":"
+      write_json(one, io)
+    end
+    io << "}"
+  {% elsif T == String %}
+    write_json_string(value, io)
+  {% elsif T == Bool || T == Int32 || T == Int64 %}
+    io << value.to_s
+  {% else %}
+    io << JSON.to_json(value)
+  {% end %}
+end
+
+# Kaçış istemeyen ASCII doğrudan yazılır: `JSON.to_json` her metin için bir
+# `Builder` ve altı ayrı bellek parçası kurar.
+def write_json_string(text : String, io : String::Builder) : Nil
+  at = 0
+  while at < text.bytesize
+    byte = text.byte_at(at)
+    if byte < 32_u8 || byte > 126_u8 || byte == 34_u8 || byte == 92_u8
+      io << JSON.to_json(text)
+      return
+    end
+    at += 1
+  end
+  io << "\"" << text << "\""
+end

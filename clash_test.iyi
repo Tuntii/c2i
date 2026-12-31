@@ -1,0 +1,23 @@
+module clash_test
+
+import clash::{parted, unshadowed}
+
+test "two modules' functions stay apart" do
+  sources = {
+    "a/parser.cr"   => "module A\n  module Parser\n    def self.parse(text : String)\n      Frame::Parser.parse(text)\n    end\n  end\nend",
+    "a/frame/p.cr" => "module A\n  module Frame::Parser\n    def self.parse(line : String)\n      parse?(line) || line\n    end\n  end\nend",
+  }
+  made = parted("module a/x_y\n# ── a\\parser.cr ──\npub def parse(text : String)\n  A::XY.parse(text)\nend\n# ── a\\frame\\p.cr ──\npub def parse(line : String)\n  parse?(line) || line\nend", sources)
+  assert_eq("module a/x_y\n# ── a\\parser.cr ──\npub def parse(text : String)\n  A::XY.frame_parser_parse(text)\nend\n# ── a\\frame\\p.cr ──\npub def frame_parser_parse(line : String)\n  parse?(line) || line\nend", made.text)
+  assert_eq(["A::Frame::Parser.parse -> frame_parser_parse"], made.renamed)
+end
+
+test "overloads of one file and other signatures stay" do
+  text = "module a\n# ── a.cr ──\ndef b(x : String)\nend\ndef b(x : Int32)\nend"
+  assert_eq(text, parted(text, {"a.cr" => ""}).text)
+end
+
+test "an inner alias does not hide the outer class" do
+  source = "module K\n  class R\n    alias F = Int32\n    x : F\n    y : K::F::B\n  end\nend"
+  assert_eq("class R\n  alias FAlias = Int32\n  x : FAlias\n  y : F::B\nend", unshadowed("class R\n  alias F = Int32\n  x : F\n  y : F::B\nend", {"r.cr" => source}))
+end

@@ -1,0 +1,540 @@
+# crystaltoiyi'nin kuralları. Projeye özel fark için yanına `c2i.toml` koy:
+# aynı `id` ya da aynı ad bu dosyadakinin yerine geçer.
+#
+# kind: auto    araç kendisi yazar
+#       manual  bir insan ya da ajan karar vermeli
+#       blocker karşılığı yok, önce tasarım ister
+#       throw   exception'lar: araç `compat/exceptions` ile yazar. Hata değerlerini
+#               elle yazmak için `rescue`ya `kind = "manual"` ver
+
+# Crystal'in require'ı -> iyi modülü. Boş: iyi'de önyüklü, satır silinir.
+[requires]
+"json" = "std/json"
+"yaml" = "std/yaml"
+"csv" = "std/csv"
+"ini" = "std/ini"
+"xml" = "std/xml"
+"http" = "std/http"
+"http/client" = "std/http"
+"http/server" = "std/http"
+"http/server/handler" = "std/http"
+"http/web_socket" = "std/websocket"
+"uri" = "std/uri"
+"mime" = "std/mime"
+"html" = "std/html"
+"log" = "std/log"
+"option_parser" = "std/option_parser"
+"base64" = "std/base64"
+"uuid" = "std/uuid"
+"digest" = "std/digest"
+"digest/md5" = "std/digest"
+"digest/sha1" = "std/digest"
+"digest/sha256" = "std/digest"
+"random/secure" = "std/random"
+"file_utils" = "std/file_utils"
+"big" = "std/big"
+"complex" = "std/complex"
+"bit_array" = "std/bit_array"
+"colorize" = "std/colorize"
+"levenshtein" = "std/levenshtein"
+"semantic_version" = "std/semantic_version"
+"string_scanner" = "std/string_scanner"
+"string_pool" = "std/string_pool"
+"weak_ref" = "std/weak_ref"
+"benchmark" = "std/benchmark"
+"socket" = "std/socket"
+"openssl" = "std/tls"
+"compress/gzip" = "std/compress"
+"compress/zlib" = "std/compress"
+"compress/deflate" = "std/compress"
+"compress/zip" = "std/zip"
+"ecr" = "std/eiy"
+"set" = ""
+
+# Shard -> iyi paketi. Boş: karşılığı yok, önce o taşınmalı.
+[shards]
+"db" = "github.com/iyilang/db"
+"pg" = "github.com/iyilang/pg"
+"mysql" = "github.com/iyilang/mysql"
+"sqlite3" = "github.com/iyilang/sqlite"
+"redis" = "github.com/iyilang/redis"
+"jwt" = "github.com/iyilang/jwt"
+
+# Yalnız adı değişen çağrılar. Alıcı ve değişkenler aynı kalır.
+[calls]
+"sort!" = "sort_in_place"
+"merge!" = "merge_in_place"
+"not_nil!" = "not_nil"
+"sort" = "sorted"
+"byte_slice" = "byte_part"
+"match!" = "must_match"
+
+# `include X` satırı, sınıfın üst sınıfı olur (sınıfın başka üst sınıfı yoksa).
+[bases]
+"HTTP::Handler" = "compat/http::HTTPHandler"
+
+# Projenin yeniden açabildiği türler: metotları trait olur, alanları `attachment`ta durur.
+[open]
+"HTTP::Server::Context" = "attachment"
+"HTTP::Server::Response" = "attachment"
+
+# Karşılığı olmayan üst sınıf -> neden. Ondan türeyen sınıf kurulduğu an bunu söyleyip durur.
+[missing]
+"HTTP::CompressHandler" = "sıkıştıran üst sınıfın karşılığı yok, önündeki vekile (nginx) bırak"
+
+# Crystal'in adı -> onu veren iyi modülü ve oradaki adı. En uzun ad kazanır.
+# Aynı ad, aynı arayüz demek değildir: farkı derleyici söyler.
+[types]
+"JSON" = "std/json::JSON"
+"JSON::Any" = "std/json::Any"
+"YAML" = "std/yaml::YAML"
+"CSV" = "std/csv::CSV"
+"URI" = "std/uri::URI"
+"URI::Params" = "compat/http::HTTPParams"
+"HTML" = "std/html::HTML"
+"MIME" = "std/mime::MIME"
+"Regex" = "std/regex::Regex"
+"File" = "std/file::File"
+"Dir" = "std/dir::Dir"
+"FileUtils" = "std/file_utils::FileUtils"
+"Path" = "std/path::Path"
+"Process" = "std/process::Process"
+"OptionParser" = "std/option_parser::OptionParser"
+"Log" = "std/log::Log"
+"UUID" = "std/uuid::UUID"
+"HTTP::Server" = "compat/http::HTTPServer"
+"HTTP::Status" = "compat/http::HTTPStatus"
+"HTTP::Cookies" = "compat/http::HTTPCookies"
+"HTTP::Cookie" = "std/cookie::Cookie"
+"HTTP::Request" = "compat/http::HTTPRequest"
+"HTTP::Params" = "compat/http::HTTPParams"
+"HTTP::Server::Context" = "compat/http::HTTPContext"
+"HTTP::Server::Response" = "compat/http::HTTPServerResponse"
+"HTTP::Headers" = "compat/http::HTTPHeaders"
+"HTTP::Handler" = "compat/http::HTTPHandler"
+"HTTP::StaticFileHandler" = "compat/static::StaticFiles"
+"HTTP::WebSocketHandler" = "compat/websocket::HTTPWebSocketHandler"
+"HTTP::Server::Response::Output" = "compat/http::HTTPOutput"
+"HTTPAttachment" = "compat/http::HTTPAttachment"
+"Bytes" = "std/slice::Bytes"
+"Slice" = "std/slice::Slice"
+"Char::Reader" = "compat/crystal::CharReader"
+"AtomicRef" = "compat/crystal::AtomicRef"
+"CustomIO" = "compat/crystal::CustomIO"
+"Options" = "compat/crystal::Options"
+"Files" = "compat/crystal::Files"
+"Escapes" = "compat/crystal::Escapes"
+"FileIO" = "std/file::FileIO"
+"CrystalIO" = "compat/crystal::CrystalIO"
+"Timing" = "compat/crystal::Timing"
+"Time::Span" = "std/time::Span"
+"Mutex" = "compat/crystal::Lock"
+"HTTPDate" = "compat/http::HTTPDate"
+"FileType" = "compat/http::FileType"
+"IO::Memory" = "std/io::Memory"
+"IO::Sized" = "compat/http::HTTPBody"
+"HTTP::FormData" = "compat/form::FormData"
+"HTTP::FormData::Part" = "compat/form::FormPart"
+"MIME::Multipart" = "compat/form::FormData"
+"HTTP::Client" = "std/http::HTTPClient"
+"HTTP::Client::Response" = "std/http::Response"
+"HTTP::WebSocket" = "compat/websocket::HTTPWebSocket"
+"HTTP::WebSocket::CloseCode" = "compat/websocket::CloseCode"
+"Exception" = "compat/exceptions::Exception"
+"ArgumentError" = "compat/exceptions::ArgumentError"
+"IndexError" = "compat/exceptions::IndexError"
+"KeyError" = "compat/exceptions::KeyError"
+"RuntimeError" = "compat/exceptions::RuntimeError"
+"NotImplementedError" = "compat/exceptions::NotImplementedError"
+"TypeCastError" = "compat/exceptions::TypeCastError"
+"OverflowError" = "compat/exceptions::OverflowError"
+"Foreign" = "compat/exceptions::Foreign"
+"IO::Error" = "compat/exceptions::IOError"
+"IO::EOFError" = "compat/exceptions::EOFError"
+"File::Error" = "compat/exceptions::FileError"
+"File::NotFoundError" = "compat/exceptions::FileNotFoundError"
+"JSON::Error" = "compat/exceptions::JSONError"
+"JSON::ParseException" = "compat/exceptions::JSONError"
+"HTTP::FormData::Error" = "compat/exceptions::FormDataError"
+"MIME::Multipart::Error" = "compat/exceptions::MultipartError"
+"URI::Error" = "compat/exceptions::URIError"
+"Time::Format::Error" = "compat/exceptions::TimeError"
+
+[[rule]]
+id = "rescue"
+kind = "throw"
+match = '(^|\s)rescue\b'
+why = "iyi'de exception yakalanmaz; `compat/exceptions` taklit eder"
+do = "Hatayı dönüş tipine yaz (T | Hata), `!` ile yukarı geçir ya da `case ... in` ile ayır"
+
+[[rule]]
+id = "raise-type"
+kind = "throw"
+match = '\braise\s+[A-Z@]'
+why = "raise edilen tür artık yakalanamaz"
+do = "Türe `impl Error for ...` yaz ve `raise` yerine `return` ile döndür"
+
+[[rule]]
+id = "raise-text"
+kind = "throw"
+match = '\braise\s+[^A-Z@\s]'
+why = "raise \"...\" iyi'de panic'tir, programın o görevini bitirir"
+do = "Gerçekten hata ise bırak; beklenen bir durumsa hata değeri döndür"
+
+[[rule]]
+id = "ensure"
+kind = "throw"
+match = '^\s*ensure\b'
+why = "ensure yok"
+do = "Kaynağın açıldığı satırdan sonra `defer` yaz"
+
+[[rule]]
+id = "exception-class"
+kind = "throw"
+match = '^\s*class\s+\S+\s*<\s*(::)?[A-Za-z:]*(Exception|Error)\b'
+why = "Exception'dan türeyen sınıf"
+do = "struct yap, `impl Error for ...` ile `message` ver"
+
+[[rule]]
+id = "with-yield"
+kind = "manual"
+match = '\bwith\s+\S+\s+yield\b'
+why = "dışa açık bir def bloğun self'ini değiştiremez"
+do = "Nesneyi blok parametresi olarak ver: `|r| r.get ...`"
+
+[[rule]]
+id = "mixin"
+kind = "manual"
+match = '^\s*(include|extend)\s+[A-Z:]'
+why = "modül bir türe karıştırılamaz"
+do = "`trait` ve `impl Trait for Tür` yaz"
+
+[[rule]]
+id = "macro-hook"
+kind = "manual"
+match = '^\s*macro\s+(finished|included|inherited|extended|method_missing|method_added)\b'
+why = "tür açıkken çalışan makro kancası"
+do = "Yaptığı kaydı açık bir çağrıya ya da `derive`'a taşı"
+
+[[rule]]
+id = "bang-call"
+kind = "manual"
+match = '[a-z_0-9]!(\(|\s|\.|\)|$)'
+why = "`!` adın parçası olamaz, hatayı yukarı geçirir"
+do = 'Yerinde değiştiren sürümü (`_in_place`) kullan ya da sonucu geri ata'
+
+[[rule]]
+id = "c-binding"
+kind = "manual"
+match = '^\s*(lib\s+[A-Z]|fun\s+[a-zA-Z_])'
+why = "C bağlaması"
+do = "Modülün başına `@[Unsafe(\"neden\")]` yaz ve imzaları denetle"
+
+[[rule]]
+id = "top-level-spec"
+kind = "manual"
+match = '^\s*(describe|it|context)\s+["A-Z].*\bdo\b'
+why = "spec düzeni farklı"
+do = "`*_test.iyi` içinde `test \"ad\" do`; should yerine `assert_eq`"
+
+[[rule]]
+id = "argv"
+kind = "auto"
+match = '\bARGV\b'
+why = "ARGV yok"
+replace = "Program.args"
+
+[[rule]]
+id = "int32-min"
+kind = "auto"
+match = '\bInt32::MIN\b'
+why = "`Int32::MIN` yok, sınır sayı olarak yazılır"
+replace = "-2147483648"
+
+[[rule]]
+id = "int32-max"
+kind = "auto"
+match = '\bInt32::MAX\b'
+why = "`Int32::MAX` yok, sınır sayı olarak yazılır"
+replace = "2147483647"
+
+[[rule]]
+id = "int64-min"
+kind = "auto"
+match = '\bInt64::MIN\b'
+why = "`Int64::MIN` yok, sınır sayı olarak yazılır"
+replace = "-9223372036854775808_i64"
+
+[[rule]]
+id = "int64-max"
+kind = "auto"
+match = '\bInt64::MAX\b'
+why = "`Int64::MAX` yok, sınır sayı olarak yazılır"
+replace = "9223372036854775807_i64"
+
+[[rule]]
+id = "atomic-object"
+kind = "auto"
+match = '\bAtomic\(([A-HJ-TV-Z][A-Za-z0-9_:]*)\)'
+why = "iyi'nin Atomic'i yalnız tam sayı tutar"
+replace = "AtomicRef($1)"
+
+[[rule]]
+id = "string-build"
+kind = "auto"
+match = '\bString\.build\b'
+why = "iyi'nin String.build'i `IO` vermez, `IO` isteyen def'e geçirilemez"
+replace = "Compat::Crystal.text_of"
+
+[[rule]]
+id = "io-copy"
+kind = "auto"
+match = '\bIO\.copy\b'
+why = "iyi'ninki sınırı `Int32` ister"
+replace = "CrystalIO.copy"
+
+[[rule]]
+id = "time-measure"
+kind = "auto"
+match = '\bTime\.measure\b'
+why = "`Time.measure` yok"
+replace = "Timing.measure"
+
+[[rule]]
+id = "http-parse-time"
+kind = "auto"
+match = '\bHTTP\.parse_time\b'
+why = "`HTTP.parse_time` yok"
+replace = "HTTPDate.parse"
+
+[[rule]]
+id = "http-format-time"
+kind = "auto"
+match = '\bHTTP\.format_time\b'
+why = "`HTTP.format_time` yok"
+replace = "HTTPDate.format"
+
+[[rule]]
+id = "mime-filename"
+kind = "auto"
+match = '\bMIME\.from_filename\b'
+why = "`MIME.from_filename` yok"
+replace = "FileType.from_filename"
+
+[[rule]]
+id = "file-open"
+kind = "auto"
+match = '\bFile\.(open|tempfile|tempname)\b'
+why = "iyi'ninki `IO` ya da yol döndürür, Crystal'inki açık dosya"
+replace = "Files.$1"
+
+# Crystal'in bugünkü sürümü esas alınır, eski sürümün dalı düşer.
+[[rule]]
+id = "crystal-newer"
+kind = "auto"
+match = 'compare_versions\(Crystal::VERSION, "[^"]*"\) >=? 0'
+why = "`Crystal::VERSION` yok"
+replace = "true"
+
+[[rule]]
+id = "crystal-older"
+kind = "auto"
+match = 'compare_versions\(Crystal::VERSION, "[^"]*"\) < 0'
+why = "`Crystal::VERSION` yok"
+replace = "false"
+
+[[rule]]
+id = "file-time"
+kind = "auto"
+match = '\.modification_time\b'
+why = "iyi'de saniye, Crystal'de `Time`"
+replace = ".modification_time.as_time"
+
+[[rule]]
+id = "file-realpath"
+kind = "auto"
+match = '\bFile\.realpath\b'
+why = "adı `real_path`"
+replace = "File.real_path"
+
+[[rule]]
+id = "uri-decode"
+kind = "auto"
+match = '\bURI\.decode(_www_form)?\('
+why = "iyi'ninki bozuk `%zz`de panic eder, Crystal'inki olduğu gibi bırakır"
+replace = "Escapes.decode$1("
+
+[[rule]]
+id = "path-slash"
+kind = "auto"
+match = '(\bPath\.new\([^()]*\)|\b\w*path)\.join\(""\)'
+why = "iyi'de boş parça eklemek yolu değiştirmez, Crystal'de sona `/` koyar"
+replace = "$1.slashed"
+
+[[rule]]
+id = "path-parts"
+kind = "auto"
+match = '\.each_part\.'
+why = "`each_part` blok ister"
+replace = ".parts."
+
+[[rule]]
+id = "file-type"
+kind = "auto"
+match = '((?::|->) )File\b([^.:]|$)'
+why = "açık dosyanın türü iyi'de `FileIO`"
+replace = "$1FileIO$2"
+
+[[rule]]
+id = "abort"
+kind = "auto"
+match = '(^\s*|\s)abort(\s+["a-z]|\()'
+why = "`abort` yok"
+replace = "$1Compat::Crystal.abort$2"
+
+[[rule]]
+id = "class-order"
+kind = "auto"
+match = '\b([a-z_][a-z0-9_]*)\.class <= ([a-z_][a-z0-9_]*)'
+why = "sınıflar `<=` ile karşılaştırılamaz"
+replace = "$2.catches?($1)"
+
+[[rule]]
+id = "log-self"
+kind = "auto"
+match = '\bLog\.for\(self\)'
+why = "`Log.for` ad ister"
+replace = "Log.for(\"app\")"
+
+[[rule]]
+id = "without"
+kind = "auto"
+match = '\bflag\?\(:without_(openssl|zlib)\)'
+why = "uyum paketinde TLS ve sıkıştırma yazarı yok, onsuz dal seçilir"
+replace = "true"
+
+[[rule]]
+id = "websocket-version"
+kind = "auto"
+match = '\bHTTP::WebSocket::Protocol::VERSION\b'
+why = "std/websocket sürümü dışa vermez, RFC 6455'inki tektir"
+replace = "\"13\""
+
+[[rule]]
+id = "handler-proc"
+kind = "auto"
+match = '\((HTTP::Handler) \| HTTP::Handler::HandlerProc\)'
+why = "zincirin halkası burada hep sınıf"
+replace = "$1"
+
+[[rule]]
+id = "to-json"
+kind = "auto"
+match = '\b([a-z_][a-z0-9_]*)\.to_json(\s*$|\s*\))'
+why = "`to_json` yok, `json_text` tuple içeren Array ve Hash'i de yazar"
+replace = "json_text($1)$2"
+
+[[rule]]
+id = "option-parser"
+kind = "auto"
+match = '\bOptionParser\.parse\b'
+why = "sınıf metodu yok"
+replace = "Options.parse"
+
+[[rule]]
+id = "enumerable"
+kind = "auto"
+match = '( : )Enumerable\('
+why = "iyi'nin `Enumerable`ı tür parametresi almaz"
+replace = "$1Array("
+
+[[rule]]
+id = "on-terminate"
+kind = "manual"
+match = '\bProcess\.on_terminate\b'
+why = "yok; iyi'de sinyal bir `group` görevinde beklenir"
+do = "HTTP sunucusunda `HTTPServer.on_terminate`, değilse `g.spawn { Signal.each(Signal::INT, Signal::TERM) { ... } }`"
+
+[[rule]]
+id = "sleep"
+kind = "auto"
+match = '(^|[^A-Za-z0-9_.:@])sleep(\s+[^\s=]|\()'
+why = "sessiz fark: Crystal'de saniye, iyi'de milisaniye"
+replace = "$1Compat::Crystal.nap$2"
+
+[[rule]]
+id = "highlight"
+kind = "auto"
+match = 'Crystal::SyntaxHighlighter::HTML\.highlight!?'
+why = "Crystal kodunu renklendiren sınıf derleyicinindir, iyi'de yok; metin renksiz kalır"
+replace = "HTML.escape"
+
+[[rule]]
+id = "initial-pwd"
+kind = "auto"
+match = '\{\{\s*Process::INITIAL_PWD\s*\}\}'
+why = "derlerken klasör sorulamaz"
+replace = "Dir.current"
+
+[[rule]]
+id = "crystal-version"
+kind = "manual"
+match = '\bCrystal::'
+why = "Crystal'in kendi iç adı"
+do = "Eski sürümler için yazılmış dalı sil"
+
+[[rule]]
+id = "trailing-loop"
+kind = "manual"
+match = '^\s*[^\s#].*\s(while|until)\s'
+why = "satır sonunda while/until yok"
+do = "Döngüyü blok olarak yaz"
+
+[[rule]]
+id = "regex-match"
+kind = "manual"
+match = '\.match\?\('
+why = "sessiz fark: Regex#match? metnin tamamını ister"
+do = "`düzen === metin` ya da `metin.matches?(düzen)`"
+
+[[rule]]
+id = "open-range"
+kind = "auto"
+match = '\.\.\.?\]'
+why = "`[a..]` yok"
+replace = "..-1]"
+
+[[rule]]
+id = "last-match"
+kind = "manual"
+match = '\$(~|[1-9])'
+why = "son eşleşmeyi tutan `$~` ve `$1` yok"
+do = "`if found = desen.match(metin)` yaz, `found[\"ad\"]` ile oku"
+
+[[rule]]
+id = "same"
+kind = "manual"
+match = '\bsame\?\('
+why = "sessiz fark: `==` ile sorulur"
+do = "Türün kendi `==`i varsa aynı nesne olduğunu başka yoldan sor"
+
+[[rule]]
+id = "array-insert"
+kind = "manual"
+match = '\.insert(\s|\()'
+why = "Array'de `insert` yok"
+do = "Diziyi yeniden kur: `[x] + dizi`; boşaltmak için `truncate(0, 0)`, `clear` yalnız Hash'te var"
+
+[[rule]]
+id = "json-parse"
+kind = "manual"
+match = '\bJSON\.parse\('
+why = "sessiz fark: bozuk metinde panic eder, yakalanamaz"
+do = "Dışarıdan gelen metinde `JSON.parse?`"
+
+[[rule]]
+id = "tuple-json"
+kind = "manual"
+match = '\}\.to_json\b'
+why = "`{ad: x}` JSON'a yazılamaz"
+do = "`compat/http`teki `json_text(...)` ya da `derive serializable`lı struct"

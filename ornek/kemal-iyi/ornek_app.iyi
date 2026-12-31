@@ -1,0 +1,25 @@
+module ornek_app
+
+import kemal::*
+
+get "/" do |env|
+  "Merhaba"
+end
+
+get "/users/:id" do |env|
+  "user #{env.params.url["id"]}"
+end
+
+post "/json" do |env|
+  json = env.params.json
+  next json if json.is_a?(Error)
+  "ad: #{json["ad"]?}"
+end
+
+get "/dur" { |env| halt env, status_code: 401, response: "dur" }
+get "/patla" { raise "bum" }
+
+get "/kapat" { Kemal.stop }
+
+Kemal.run 4010
+puts "bitti"

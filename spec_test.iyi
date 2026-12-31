@@ -1,0 +1,82 @@
+module spec_test
+
+import rules::{Rules, DEFAULT}
+import spec::{spec}
+
+def written(source : String, reset : Bool = false) : String
+  rules = Rules.new
+  assert_nil(rules.add(DEFAULT))
+  spec("a_test", source, rules, reset).text
+end
+
+test "groups are flattened and examples become tests" do
+  source = <<-CR
+    require "./spec_helper"
+
+    describe "A" do
+      context "b" do
+        it "adds" do
+          [1].each do |n|
+            (n + 1).should eq(2)
+          end
+        end
+      end
+    end
+    CR
+  assert_eq("module a_test\n\nimport spec_helper::*\n\ntest \"adds\" do\n  before_each\n  [1].each do |n|\n    assert_eq(2, (n + 1))\n  end\nend", written(source, true))
+end
+
+test "expectations" do
+  {
+    "a.b(1).should eq \"x)\""    => "assert_eq(\"x)\", a.b(1))",
+    "a.should_not eq(1)"         => "assert_ne(1, a)",
+    "a[0]?.should be_nil"        => "assert_nil(a[0]?)",
+    "a.should_not be_nil"        => "assert(!a.nil?)",
+    "a.should contain(\"x\")"    => "assert_includes(a, \"x\")",
+    "a.should_not contain \"x\"" => "assert(!a.includes?(\"x\"))",
+    "a[\"x y\"]?.should be_empty" => "assert(a[\"x y\"]?.empty?)",
+    "(a || b).should be_nil"     => "assert_nil((a || b))",
+    "a || b.should be_empty"     => "assert((a || b).empty?)",
+    "a.ok?.should be_false"      => "assert(a.ok? == false)",
+    "a.should_not be_empty"      => "assert(!(a.empty?))",
+    "a.should eq(b) if c == 1"   => "assert_eq(b, a) if c == 1",
+    "a.should be > 3"            => "assert(a > 3)",
+    "a.should eq((1) + (2))"     => "assert_eq((1) + (2), a)",
+    "a.should eq(\"a.should b\")" => "assert_eq(\"a.should b\", a)",
+  }.each { |from, to| assert_eq("module a_test\n\n#{to}", written(from)) }
+end
+
+test "what does not fit a line is left and counted" do
+  rules = Rules.new
+  assert_nil(rules.add(DEFAULT))
+  made = spec("a_test", "a.should eq({\n  1 => 2,\n})\nexpect_raises(X) { b }\nxs.each { |x| x.should be_nil }", rules)
+  assert_eq([9], made.left)
+  assert_includes(spec("a_test", "a.b.should eq(\n  1\n)", rules).text, "assert_eq(\n  1, a.b)")
+  assert_includes(spec("a_test", "a.b\n  .should eq(1)", rules).text, "assert_eq(1, a.b)")
+  assert_includes(made.text, "assert_eq({\n  1 => 2,\n}, a)")
+  assert_includes(made.text, "raised(X) { b }")
+  assert_eq("module a_test\n\n  .should eq(1)", written("  .should eq(1)"))
+end
+
+test "an example inside a loop keeps its indent" do
+  assert_eq("module a_test\n\n  test \"x\" do\n    before_each\n  end", written("  it \"x\" do\n  end", true))
+end
+
+test "a response read back from memory is `wire`" do
+  source = "x\n  io = IO::Memory.new\n  response = HTTP::Server::Response.new(io)\n  context = HTTP::Server::Context.new(request, response)\n  h.call(context)\n  response.close\n  io.rewind\n  response = HTTP::Client::Response.from_io(io, decompress: false)"
+  assert_eq("module a_test\n\nimport compat/http::{HTTPContext}\n\nx\n  context = HTTPContext.new(request)\n  h.call(context)\n  response = wire(context)", written(source))
+end
+
+test "a response whose `io` is read elsewhere keeps writing to it" do
+  source = "io = IO::Memory.new\nresponse = HTTP::Server::Response.new(io)\ncontext = HTTP::Server::Context.new(request, response)\nh.call(context)\nio.to_s"
+  said = written(source)
+  assert(said.includes?("HTTPServerResponse.new(io)\ncontext = HTTPContext.new(request, response)"), said)
+end
+
+test "a headers literal goes through `of`" do
+  assert_eq("module a_test\n\nimport compat/http::{HTTPHeaders}\n\nh = HTTPHeaders.of({\n  \"a\" => \"}\",\n})", written("h = HTTP::Headers{\n  \"a\" => \"}\",\n}"))
+end
+
+test "a module without examples is a fixture and stays" do
+  assert_eq("module a_test\n\nmodule Mixed\n  def a : Int32\n    1\n  end\nend\ntest \"x\" do\nend", written("module Mixed\n  def a : Int32\n    1\n  end\nend\nmodule Kemal\n  it \"x\" do\n  end\nend"))
+end

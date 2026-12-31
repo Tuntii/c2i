@@ -1,0 +1,64 @@
+# `migrate`, sahibini çözemediği `x.sort!`i `x.sort` yazar: derlenir ama sonuç
+# atılır. Kaynaktaki satıra bakıp yerinde değişikliği geri koyar.
+module bangs
+
+import std/text
+import std/regex::{Regex}
+import mask::{mask}
+
+BANG  = Regex.new("[A-Za-z0-9_)\\]]\\.(sort|merge|sort_by|map|reverse|uniq|select|reject|compact|shuffle)!")
+SORTS = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+sort!")
+OWN   = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+([a-z_]+)!")
+FIELD = Regex.new("^(@[a-z_][a-z0-9_]*)\\.[a-z_]+!(.*)$")
+
+pub struct Bangs
+  # Ünlemsiz satır -> yerine yazılacak.
+  getter lines : Hash(String, String)
+  # Kaynakta ünlemli de ünlemsiz de geçen satır: hangisi olduğu bilinmez.
+  getter unclear : Array(String)
+
+  def initialize(@lines : Hash(String, String), @unclear : Array(String))
+  end
+end
+
+pub def bangs(sources : Array(String)) : Bangs
+  own = {} of String => Bool
+  every = {} of String => Bool
+  sources.each do |text|
+    mask(text).split("\n").each do |line|
+      if named = OWN.match(line)
+        own[named[1]] = true
+      end
+    end
+    text.split("\n").each { |line| every[line.strip] = true }
+  end
+  lines = {} of String => String
+  unclear = [] of String
+  sources.each do |text|
+    codes = mask(text).split("\n")
+    text.split("\n").each_with_index do |line, index|
+      code = codes[index]
+      call = BANG.match(code)
+      next unless call || SORTS === code
+      # Projenin kendi `reverse!`i: `migrate` adı her yerde aynı değiştirir.
+      next if call && call[1] != "sort" && call[1] != "merge" && own.has_key?(call[1])
+      name = call ? call[1] : "sort"
+      line = line.strip
+      bare = line.gsub("#{name}!", name)
+      if every.has_key?(bare)
+        unclear << line unless unclear.includes?(line)
+        next
+      end
+      field = name == "sort" || name == "merge" ? nil : FIELD.match(line)
+      lines[bare] = field ? "#{field[1]} = #{field[1]}.#{name}#{field[2]}" : line
+    end
+  end
+  Bangs.new(lines, unclear)
+end
+
+pub def with_bangs(text : String, bangs : Bangs) : String
+  text.split("\n").map do |line|
+    kept = bangs.lines[line.strip]?
+    kept ? "#{line[0, line.size - line.lstrip.size]}#{kept}" : line
+  end.join("\n")
+end

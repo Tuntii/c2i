@@ -1,0 +1,40 @@
+module shapes_test
+
+import shapes::{shapes}
+
+test "a mixin with a type becomes an impl after the outermost type" do
+  assert_eq("class A\n  class B(T)\n    x\n  end\nend\n\nimpl Comparable for A::B(T) forall T\nend", shapes("class A\n  class B(T)\n    include Comparable(self)\n    x\n  end\nend", "1"))
+  assert_eq("struct B(T)\nend\n\nimpl Enumerable for B(T) forall T\n  type Elem = T\nend", shapes("struct B(T)\n  include Enumerable(T)\nend", "1"))
+end
+
+test "an IO of the project's own" do
+  assert_eq("class A < CustomIO\n  def initialize(@x)\n    super()\n    y\n  end\nend", shapes("class A < IO\n  def initialize(@x)\n    y\n  end\nend", "1"))
+end
+
+test "the version is written in" do
+  assert_eq("pub V = \"1.2\"", shapes("V = {{ `shards version \"\#{__DIR__}\"`.chomp.stringify }}", "1.2"))
+end
+
+test "protected reached the whole namespace" do
+  assert_eq("class A\n  def b\n  end\nend", shapes("class A\n  protected def b\n  end\nend", "1"))
+end
+
+test "equality by fields" do
+  assert_eq("class A\n  def ==(other : self) : Bool\n    @a == other.@a && @b == other.@b\n  end\n\n  def hash : Int32\n    {@a, @b}.hash\n  end\nend",
+    shapes("class A\n  def_equals_and_hash @a, @b\nend", "1"))
+end
+
+test "a setter's field is declared" do
+  assert_eq("class A\n  @b : Int32? = 1\n\n  def b=(value : Int32?) : Int32?\n    @b = value\n  end\nend", shapes("class A\n  setter b : Int32? = 1\nend", "1"))
+end
+
+test "a module's own def is open to its users" do
+  assert_eq("pub def a(b : Int32) : Int32\nend", shapes("def a(b : Int32) : Int32\nend", "1"))
+  assert_eq("pub def run(a : Array(String) = Program.args, b : Bool = true)\nend", shapes("def run(a = Program.args, b = true)\nend", "1"))
+  assert_eq("{% for m in X %}\n  pub def {{ m.id }}(a : Int32) : Nil\n  end\n{% end %}", shapes("{% for m in X %}\n  def {{ m.id }}(a : Int32)\n  end\n{% end %}", "1"))
+  assert_eq("class A\n  def b\n  end\nend\nprivate def c\nend", shapes("class A\n  def b\n  end\nend\nprivate def c\nend", "1"))
+end
+
+test "a macro of the module can be used from outside" do
+  assert_eq("pub macro halt(env)\n  next\nend", shapes("macro halt(env)\n  next\nend", "1.0.0"))
+end

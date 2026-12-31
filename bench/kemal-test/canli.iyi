@@ -1,0 +1,129 @@
+# SSE ve WebSocket, çevrilmiş Kemal'in gerçek sunucusunda. Kemal'in `spawn` ve
+# ham soketle yazılmış testleri çevrilmediğinden onların yerine de geçer.
+module canli_test
+
+import kemal_and_others
+import std/http::{HTTP, Response}
+import std/socket::{IyiSocket}
+import std/websocket::{Message, WebSocket}
+import compat/crystal
+import compat/exceptions::{Exception}
+import compat/http::{HTTPContext}
+import kemal/event_stream::{EventStream}
+
+KEY = "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+
+def exchange(port : Int32, payload : String) : String
+  socket = IyiSocket.connect("127.0.0.1", port)
+  raise "no connection" unless socket.is_a?(IyiSocket)
+  socket.write(payload)
+  socket.read_timeout_ms = 1500
+  seen = ""
+  while (piece = socket.read(4096)).is_a?(String) && !piece.empty?
+    seen += piece
+  end
+  socket.close
+  seen
+end
+
+def upgrade(method : String, origin : String, extra : String) : String
+  "#{method} /chat HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nOrigin: #{origin}\r\n#{extra}\r\n" \
+  "GET /secret HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+end
+
+test "converted Kemal streams and talks over websockets" do
+  ticks = 0
+  left = false
+  codes = [] of Int32
+  KemalAndOthers.sse("/events") do |stream, _|
+    3.times do |i|
+      ticks += 1
+      stream.send("n#{i}", id: i, retry: 3.seconds)
+      Compat::Crystal.nap(80.milliseconds)
+    end
+  end
+  KemalAndOthers.sse("/forever") do |stream, _|
+    defer left = true
+    while true
+      stream.comment("tick")
+      Compat::Crystal.nap(5.milliseconds)
+    end
+  end
+  KemalAndOthers.ws("/chat") do |ws, env|
+    ws.on_message { |text| ws.send("#{env.request.path} #{text}") }
+    ws.on_close { |code, _| codes << code.value }
+  end
+  KemalAndOthers.get("/secret") { |env| "INTERNAL SECRET" }
+  config = KemalAndOthers.config
+  config.env = "production"
+  config.logging = false
+  config.host_binding = "127.0.0.1"
+  config.serve_static = false
+  group do |g|
+    g.spawn(unit: :same) { KemalAndOthers.run(0, [] of String, false); 0 }
+    until (server = config.server) && server.listening?
+      sleep(5)
+    end
+    address = server.addresses[0]
+    port = address.split(":").last.to_i
+
+    # Parça parça gelir: ilk olay okunduğunda üçüncüsü daha yazılmamıştır.
+    client = IyiSocket.connect("127.0.0.1", port)
+    raise "no connection" unless client.is_a?(IyiSocket)
+    client.write("GET /events HTTP/1.1\r\nHost: a\r\n\r\n")
+    seen = ""
+    until seen.includes?("data: n0")
+      piece = client.read(4096)
+      seen += piece if piece.is_a?(String)
+    end
+    assert_eq(1, ticks)
+    while (piece = client.read(4096)).is_a?(String) && !piece.empty?
+      seen += piece
+    end
+    client.close
+    assert(seen.includes?("Content-Type: text/event-stream; charset=utf-8") && seen.includes?("id: 2\nretry: 3000\ndata: n2\n\n"))
+    assert(seen.ends_with?("0\r\n\r\n"))
+
+    # HEAD akışı başlatmaz.
+    head = exchange(port, "HEAD /forever HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    assert(head.starts_with?("HTTP/1.1 200") && head.ends_with?("\r\n\r\n") && !left)
+
+    # Giden istemci sonsuz akışı bitirir.
+    gone = IyiSocket.connect("127.0.0.1", port)
+    raise "no connection" unless gone.is_a?(IyiSocket)
+    gone.write("GET /forever HTTP/1.1\r\nHost: a\r\n\r\n")
+    gone.read(4096)
+    gone.close
+    400.times { sleep(5) unless left }
+    assert(left)
+
+    ws = WebSocket.connect("ws://#{address}/chat", {"Origin" => "http://#{address}"})
+    raise "no handshake: #{ws}" unless ws.is_a?(WebSocket)
+    ws.send("selam")
+    got = ws.receive
+    assert(got.is_a?(Message) && got.data == "/chat selam")
+    ws.close(1001, "bye")
+    400.times { sleep(5) if codes.empty? }
+    assert_eq([1001], codes)
+
+    # Reddedilen yükseltmenin ardına eklenen istek yanıtlanmaz.
+    good = "http://127.0.0.1"
+    {
+      {"GET", "https://evil.example", KEY + "Sec-WebSocket-Version: 13\r\n", "403 Forbidden"},
+      {"POST", good, KEY + "Sec-WebSocket-Version: 13\r\n", "405 Method Not Allowed"},
+      {"GET", good, KEY + "Sec-WebSocket-Version: 1337\r\n", "426 Upgrade Required"},
+      {"GET", good, "Sec-WebSocket-Version: 13\r\n", "400 Bad Request"},
+    }.each do |method, origin, extra, status|
+      raw = exchange(port, upgrade(method, origin, extra))
+      assert(raw.starts_with?("HTTP/1.1 #{status}\r\n"), raw)
+      assert(raw.includes?("Connection: close") && !raw.includes?("INTERNAL SECRET"), raw)
+    end
+
+    # Yanıt vermiş süzgecin ardından yükseltme denenmez.
+    KemalAndOthers.before_all("/chat") { |env| env.response.status_code = 401; env.response.print("auth required"); env.response.close }
+    raw = exchange(port, upgrade("GET", good, KEY + "Sec-WebSocket-Version: 13\r\n"))
+    assert(raw.starts_with?("HTTP/1.1 401") && raw.includes?("auth required"), raw)
+    KemalAndOthers.stop
+    0
+  end
+end

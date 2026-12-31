@@ -1,0 +1,120 @@
+# Kemal'in `spec/spec_helper.cr`i, elle: çevrilmiş testler bunu import eder.
+@[Unsafe("`MemorySocket`, soketin işaretçiyle yazan yüzüdür")]
+module spec_helper
+
+import std/http::{Response}
+import std/io::{Memory}
+import std/socket::{IyiSocket}
+import radix/tree::{Tree}
+import compat/crystal
+import compat/exceptions::{Exception}
+import compat/http::{HTTPContext, HTTPHandler, HTTPHeaders, HTTPRequest, HTTPServerResponse, link, wire}
+import kemal/base_log_handler::{BaseLogHandler}
+import kemal_and_others
+import kemal_and_others::{FilterHandler, Handler, Route, RouteHandler, WebSocket, WebSocketHandler}
+
+pub class CustomLogHandler < BaseLogHandler
+  def call(context : HTTPContext) : Nil
+    call_next(context)
+  end
+
+  def write(message : String) : Nil
+  end
+end
+
+pub class CustomTestHandler < Handler
+  def call(env : HTTPContext) : Nil
+    env.response << "Kemal"
+    call_next env
+  end
+end
+
+pub class CustomExceptionType < Exception
+end
+
+pub class ChildCustomExceptionType < CustomExceptionType
+end
+
+pub def crafted_method_request(method : String, resource : String, headers : HTTPHeaders? = nil) : HTTPRequest
+  HTTPRequest.new(method, resource, headers)
+end
+
+# Kemal'inki `{io, context}` döner; `wire` cevabı bağlamdan okur.
+pub def create_request_and_return_io_and_context(handler : HTTPHandler, request : HTTPRequest) : Tuple(HTTPContext, HTTPContext)
+  context = HTTPContext.new(request)
+  handler.call(context)
+  context.response.close
+  {context, context}
+end
+
+pub def call_request_on_app(request : HTTPRequest) : Response
+  # HEAD'in uzunluğu var, gövdesi yok: onu bağlamdan okumak gerekir.
+  if request.method == "HEAD"
+    context = HTTPContext.new(request)
+    build_main_handler.call(context)
+    return wire(context)
+  end
+  io = Memory.new
+  context = HTTPContext.new(request, HTTPServerResponse.new(io))
+  build_main_handler.call(context)
+  context.response.close
+  wire(io)
+end
+
+pub def build_main_handler : HTTPHandler
+  KemalAndOthers.config.setup
+  link(KemalAndOthers.config.handlers)
+end
+
+pub def before_each : Nil
+  KemalAndOthers.config.clear
+  FilterHandler::INSTANCE.tree = Tree(Array(FilterHandler::FilterBlock)).new
+  RouteHandler::INSTANCE.routes = Tree(Route).new
+  WebSocketHandler::INSTANCE.routes = Tree(WebSocket).new
+  config = KemalAndOthers.config
+  config.env = "development"
+  config.logging = false
+end
+
+pub def ws_upgrade_headers_for_origin(origin : String? = nil) : HTTPHeaders
+  h = HTTPHeaders.of({
+    "Upgrade" => "websocket", "Connection" => "Upgrade", "Host" => "localhost",
+    "Sec-WebSocket-Key" => "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version" => "13",
+  })
+  h["Origin"] = origin if origin
+  h
+end
+
+# Bellekteki `io`yu soket gibi gösterir: yazılan oraya gider, okuma hep sondadır.
+class MemorySocket < IyiSocket
+  def initialize(@memory : Memory)
+    super(-1)
+  end
+
+  def write(contents : String) : Int32
+    @memory.write(contents.to_unsafe, contents.bytesize)
+    contents.bytesize
+  end
+
+  def read(buffer : Pointer(UInt8), count : Int32) : Int32
+    0
+  end
+
+  def close : Nil
+  end
+
+  def closed? : Bool
+    false
+  end
+end
+
+pub def create_ws_request_and_return_io_and_context(handler : HTTPHandler, request : HTTPRequest) : Tuple(Memory, HTTPContext)
+  io = Memory.new
+  context = HTTPContext.new(request, HTTPServerResponse.new(io))
+  handler.call(context)
+  if takeover = context.response.upgrade_handler
+    takeover.call(MemorySocket.new(io), "")
+  end
+  io.rewind
+  {io, context}
+end

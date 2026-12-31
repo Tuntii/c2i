@@ -1,0 +1,189 @@
+@[Unsafe("ping ve pong'un baytlarını std/websocket'in okuma tamponundan alır")]
+# Crystal'in `HTTP::WebSocket`i ve onu açan zincir halkası, iyi'nin
+# std/websocket'i üstünde. Çerçeveleri, UTF-8'i ve sınırları std denetler.
+module compat/websocket
+
+import std/http::{TlsStream}
+import std/slice::{Slice}
+import std/socket::{IyiSocket, SocketError}
+import std/websocket::{Message, WebSocket, WebSocketError}
+import compat/http::{HTTPContext, HTTPHandler, HTTPRequest}
+
+# `HTTP::WebSocket::CloseCode`
+pub enum CloseCode
+  NormalClosure = 1000
+  GoingAway = 1001
+  ProtocolError = 1002
+  UnsupportedData = 1003
+  NoStatusReceived = 1005
+  AbnormalClosure = 1006
+  InvalidFramePayloadData = 1007
+  PolicyViolation = 1008
+  MessageTooBig = 1009
+  MandatoryExtension = 1010
+  InternalServerError = 1011
+  ServiceRestart = 1012
+  TryAgainLater = 1013
+  BadGateway = 1014
+  TLSHandshake = 1015
+end
+
+# Gönderilemeyen mesaj Crystal'de `IO::Error`dır, burada panic: `rescue IO::Error`
+# onu da yakalar.
+# shortcut: `stream` ve `receive` yok, istemci tarafı `std/websocket`in `connect`i.
+pub class HTTPWebSocket < WebSocket
+  @on_message : Proc(String, Nil) = ->(_text : String) { nil }
+  @on_binary : Proc(Slice(UInt8), Nil) = ->(_bytes : Slice(UInt8)) { nil }
+  @on_ping : Proc(String, Nil) = ->(_text : String) { nil }
+  @on_pong : Proc(String, Nil) = ->(_text : String) { nil }
+  @on_close : Proc(CloseCode, String, Nil) = ->(_code : CloseCode, _text : String) { nil }
+  @left : Bool = false
+
+  def initialize(socket : IyiSocket | TlsStream, leftover : String = "", protocol : String? = nil)
+    super(socket, leftover, false, protocol)
+  end
+
+  def on_message(&block : String -> _) : Nil
+    @on_message = ->(text : String) { block.call(text); nil }
+  end
+
+  def on_binary(&block : Slice(UInt8) -> _) : Nil
+    @on_binary = ->(bytes : Slice(UInt8)) { block.call(bytes); nil }
+  end
+
+  def on_ping(&block : String -> _) : Nil
+    @on_ping = ->(text : String) { block.call(text); nil }
+  end
+
+  def on_pong(&block : String -> _) : Nil
+    @on_pong = ->(text : String) { block.call(text); nil }
+  end
+
+  def on_close(&block : CloseCode, String -> _) : Nil
+    @on_close = ->(code : CloseCode, text : String) { block.call(code, text); nil }
+  end
+
+  def closed? : Bool
+    @left || super
+  end
+
+  def send(text : String) : Nil
+    sent super(text)
+  end
+
+  def send(bytes : Slice(UInt8)) : Nil
+    sent send_binary(String.new(bytes))
+  end
+
+  def ping(data : String = "") : Nil
+    sent super(data)
+  end
+
+  def pong(data : String = "") : Nil
+    sent write_frame(OP_PONG, data)
+  end
+
+  private def sent(answer : _) : Nil
+    raise "Closed socket" unless answer.nil?
+  end
+
+  # Kapanışı yazar ve döner; karşınınkini `run` bekler.
+  def close(code : Int32 = 1000, reason : String = "") : Nil
+    return if closed?
+    raise "WebSocket: close code #{code} cannot be sent" unless WebSocket.close_code?(code)
+    raise "WebSocket: a close reason is at most 123 bytes" if reason.bytesize > 123
+    @left = true
+    @sent_close = true
+    @socket.read_timeout_ms = CLOSE_WAIT_MS
+    write_frame(OP_CLOSE, WebSocket.close_payload(code, reason))
+    nil
+  end
+
+  def close(code : CloseCode, reason : String = "") : Nil
+    close(code.value, reason)
+  end
+
+  # Kapanana kadar gelenleri verilen bloklara dağıtır.
+  def run : Nil
+    while true
+      got = receive
+      if got.is_a?(Message)
+        if got.binary?
+          @on_binary.call(Slice(UInt8).of(got.data))
+        else
+          @on_message.call(got.data)
+        end
+        next
+      end
+      known = got.nil? ? close_code : nil
+      @left = true
+      @on_close.call(CloseCode.new(known || 1006), known ? close_reason : "")
+      return
+    end
+  end
+
+  # std ping'i kendi yanıtlar, pong'u sessizce geçer; blokların yeri burası.
+  private def control_frame(opcode : Int32, count : Int32, key : UInt32) : Bool | Cancelled | SocketError | WebSocketError
+    if opcode == OP_PING || opcode == OP_PONG
+      want(count)!
+      start = @in + @in_start
+      data = String.new(count) { |dst| dst.copy_from(start, count) }
+      WebSocket.mask(data.to_unsafe, count, key)
+      (opcode == OP_PING ? @on_ping : @on_pong).call(data)
+    end
+    super
+  end
+end
+
+# `HTTP::WebSocketHandler`: el sıkışmayı denetler, bloğu ve sonra `run`ı koşar.
+pub class HTTPWebSocketHandler < HTTPHandler
+  @subprotocols : Array(String)? = nil
+  @proc : Proc(HTTPWebSocket, HTTPContext, Nil)
+
+  def initialize(@subprotocols : Array(String)? = nil, &@proc : HTTPWebSocket, HTTPContext -> Nil)
+  end
+
+  def call(context : HTTPContext) : Error?
+    asked = context.request.headers
+    unless HTTPWebSocketHandler.asked?(context.request)
+      return call_next(context)
+    end
+    response = context.response
+    unless asked["Sec-WebSocket-Version"]? == "13"
+      response.status_code = 426
+      response.headers["Sec-WebSocket-Version"] = "13"
+      return nil
+    end
+    unless key = asked["Sec-WebSocket-Key"]?
+      response.reset
+      response.status_code = 400
+      response.content_type = "text/plain"
+      response.print "400 Bad Request\n"
+      return nil
+    end
+    protocol = chosen(asked["Sec-WebSocket-Protocol"]?)
+    response.status_code = 101
+    response.headers["Upgrade"] = "websocket"
+    response.headers["Connection"] = "Upgrade"
+    response.headers["Sec-WebSocket-Accept"] = WebSocket.accept(key)
+    response.headers["Sec-WebSocket-Protocol"] = protocol if protocol
+    response.upgrade do |socket, leftover|
+      session = HTTPWebSocket.new(socket, leftover, protocol)
+      @proc.call(session, context)
+      session.run
+      nil
+    end
+    nil
+  end
+
+  def self.asked?(request : HTTPRequest) : Bool
+    (request.headers["Upgrade"]? || "").downcase == "websocket" && request.headers.includes_word?("Connection", "Upgrade")
+  end
+
+  # İstemcinin saydıklarından sunucunun bildiği ilki, Crystal'deki sırayla.
+  private def chosen(offered : String?) : String?
+    known = @subprotocols
+    return nil if offered.nil? || known.nil?
+    offered.split(',').map(&.strip).find { |name| known.includes?(name) }
+  end
+end

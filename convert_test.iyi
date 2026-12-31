@@ -1,0 +1,108 @@
+module convert_test
+
+import rules::{Rules, DEFAULT}
+import convert::{decided, rewrite, unrolled}
+
+def converted(text : String, extra : String = "") : String
+  rules = Rules.new
+  assert_nil(rules.add(DEFAULT))
+  assert_nil(rules.add(extra)) unless extra.empty?
+  rewrite(text, rules)[0]
+end
+
+test "calls change as whole names, and only in code" do
+  assert_eq(converted("a.sort!\nb.sort\nc.sort_by { 1 }\nputs \"x.sort\""), "a.sort_in_place\nb.sorted\nc.sort_by { 1 }\nputs \"x.sort\"")
+end
+
+test "requires go, imports come under the header" do
+  assert_eq(converted("module a\n\nrequire \"json\"\nimport crystal_shards\n\nx = JSON.parse(ARGV[0])"), "module a\n\nimport std/json::{JSON}\n\n\nx = JSON.parse(Program.args[0])")
+end
+
+test "the longest type name wins and strings keep theirs" do
+  assert_eq(converted("module a\nx : HTTP::Request | JSON::Any = \"JSON\""), "module a\n\nimport compat/http::{HTTPRequest}\nimport std/json::{Any}\nx : HTTPRequest | Any = \"JSON\"")
+end
+
+test "a project's own nested name is left alone" do
+  assert_eq(converted("module a\nx = Mine::File.new"), "module a\nx = Mine::File.new")
+end
+
+test "text that is not ASCII keeps its place" do
+  assert_eq(converted("puts \"şğ\"; a.sort!"), "puts \"şğ\"; a.sort_in_place")
+end
+
+test "a mixed-in handler becomes the superclass" do
+  assert_eq(converted("module a\nclass Log\n  # not\n  include HTTP::Handler\nend"), "module a\n\nimport compat/http::{HTTPHandler}\nclass Log < HTTPHandler\n  # not\nend")
+  assert_eq(converted("class Log < Base\n  include Mine\nend"), "class Log < Base\n  include Mine\nend")
+end
+
+test "getter? is written out" do
+  assert_eq(converted("  getter? on : Bool = false"), "  @on : Bool = false\n\n  def on? : Bool\n    @on\n  end")
+end
+
+test "a project's type of the same name keeps its name, the library's is written in full" do
+  assert_eq(converted("module a\nclass WebSocket\n  @ws : HTTP::WebSocket\nend"), "module a\n\nimport compat/websocket::{HTTPWebSocket}\nclass WebSocket\n  @ws : HTTPWebSocket\nend")
+end
+
+test "a lazy getter becomes a method" do
+  assert_eq("module a\n  @a : Int32? = nil\n\n  def a : Int32\n    @a ||= work(\"}\")\n  end", converted("module a\n  getter a : Int32 { work(\"}\") }"))
+  assert_eq("module a\n@a : Int32? = nil\n\ndef a : Int32\n  @a ||= make_a\nend\n\nprivate def make_a : Int32\n  1\nend", converted("module a\ngetter a : Int32 do\n  1\nend"))
+  assert_eq("module a\ngetter a : Hash(Int32, Int32) = {} of Int32 => Int32", converted("module a\ngetter a : Hash(Int32, Int32) = {} of Int32 => Int32"))
+end
+
+test "a private lazy getter stays private" do
+  assert_includes(converted("module a\n  private getter a : B { b }"), "  private def a : B\n")
+end
+
+test "a lazy getter in parentheses keeps its type" do
+  assert_includes(converted("module a\n  protected getter(a : Hash(Int32, B)) { b }"), "@a : Hash(Int32, B)? = nil")
+end
+
+test "a handler passes errors on" do
+  text = "module a\nclass A < Kemal::Handler\n  def call(env)\n    return call_next(env) unless x\n    call_next env\n    y if call_next(env)\n  end\nend"
+  assert_eq("module a\n\nimport compat/http::{HTTPContext}\nclass A < Kemal::Handler\n  def call(env : HTTPContext) : Error?\n    return call_next(env) unless x\n    call_next(env)!\n    y if call_next(env)!\n  end\nend", converted(text, "[[rule]]\nid = \"rescue\"\nkind = \"manual\"\nmatch = 'rescue'\n"))
+  assert_includes(converted(text), "def call(env : HTTPContext) : Nil\n    return call_next(env) unless x\n    call_next env")
+  assert_eq("module a\ndef call(env)\n  call_next env\nend", converted("module a\ndef call(env)\n  call_next env\nend"))
+end
+
+test "a name whose nesting is gone loses its prefix" do
+  assert_eq("module a\nclass B\nend\nclass F\nend\nx : F", converted("module a\nclass B\nend\nclass F\nend\nx : B::F"))
+  assert_eq("module a\nclass B\n  class F\n  end\nend\nclass F\nend\nx : B::F", converted("module a\nclass B\n  class F\n  end\nend\nclass F\nend\nx : B::F"))
+end
+
+test "a library's class of the same name is reached from outside" do
+  given = "[types]\n\"Page\" = \"page::Page\"\n\"Page::Styles\" = \"page/styles::Styles\"\n"
+  made = converted("module a\nclass Page < ::Page\n  x : Page::Styles\n  y : Page\nend", given)
+  assert_includes(made, "class Page < Page::Page\n  x : Styles\n  y : Page\nend")
+  assert_includes(made, "import page\nimport page/styles::{Styles}")
+end
+
+test "a rule keeps what its group matched" do
+  given = "[[rule]]\nid = \"a\"\nkind = \"auto\"\nmatch = 'Zed\\(([A-Z]+)\\)'\nwhy = \"\"\nreplace = \"Ref($1)\"\n"
+  assert_includes(converted("module a\nx = Zed(AB).new(Zed(C))", given), "x = Ref(AB).new(Ref(C))")
+end
+
+test "an open file's type and maker" do
+  assert_includes(converted("module a\n  def b(x : File) : File?\n    File.open(File.join(\"a\", \"b\"))"), "  def b(x : FileIO) : FileIO?\n    Files.open(File.join(\"a\", \"b\"))")
+end
+
+test "a class that includes a handler module is a handler" do
+  made = converted("module a\nmodule Tools\n  include HTTP::Handler\n  def x\n  end\nend\nclass H\n  include Tools\nend")
+  assert_includes(made, "module Tools\n  def x\n  end\nend\nclass H < HTTPHandler\n  include Tools\nend")
+end
+
+test "a name after letters of more than one byte is changed too" do
+  assert_eq("a(\"çöğüşıçöğüşı\").sort_in_place", converted("a(\"çöğüşıçöğüşı\").sort!"))
+end
+
+test "a macro branch the rules have decided is opened" do
+  assert_eq("a\n  b\nc", decided("a\n  {% if true && !false %}\n    b\n  {% else %}\n    d\n  {% end %}\nc"))
+  assert_eq("a\nd\nc", decided("a\n{% unless true %}\n  b\n{% else %}\n  d\n{% end %}\nc"))
+  assert_eq("{% if x %}\n  b\n{% end %}", decided("{% if x %}\n  b\n{% end %}"))
+end
+
+test "a macro loop over a written list is unrolled" do
+  assert_eq("r.a \"a\"\n\nr.b \"b\"\nx", unrolled("{% for f in %w[a b] %}\n  r.{{ f.id }} {{ f }}\n{% end %}\nx"))
+  assert_eq("r.a :a", unrolled("{% for f in [:a] %}\n  r.{{ f.id }} {{ f }}\n{% end %}"))
+  kept = "{% for f in %w[a] %}\n  {{ f.upcase }}\n{% end %}"
+  assert_eq(kept, unrolled(kept))
+end

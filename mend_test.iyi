@@ -1,0 +1,47 @@
+module mend_test
+
+import mend::{answered, as_array, as_string, asking_all, asking_return, given_array, told_return, with_import, with_return}
+
+test "a char where a string is wanted" do
+  assert_eq("a.includes?(\"\\n\")", as_string("a.includes?('\\n')", 1, 13))
+  assert_eq("a.includes?(\"\\\"\")", as_string("a.includes?('\"')", 1, 13))
+  assert_nil(as_string("a.includes?(b)", 1, 13))
+end
+
+test "a return type that leaves no doubt" do
+  assert_eq("pub def a : Config\n  Config::INSTANCE\nend", with_return("pub def a\n  Config::INSTANCE\nend", 1))
+  assert_eq("pub def a(&) : Nil\n  yield b\nend", with_return("pub def a(&)\n  yield b\nend", 1))
+  assert_nil(with_return("pub def a\n  b\nend", 1))
+end
+
+test "an import joins the one from the same module" do
+  assert_eq("module a\n\nimport std/file::{File}\n\nx", with_import("module a\n\nx", "std/file", "File"))
+  assert_eq("module a\nimport b::{A, C}", with_import("module a\nimport b::{C}", "b", "A"))
+end
+
+test "the compiler is asked and its answer written" do
+  asked = asking_return("module a/b\npub def x(\n  a : V,\n) forall V\n  a\nend", 2)
+  assert_eq("module a/b\npub def x(\n  a : V,\n) : NoReturn forall V # c2i\n  a\nend", asked)
+  assert_eq("module a/b\npub def x(\n  a : V,\n) : C | Nil forall V\n  a\nend", told_return(asked || "", 4, "(P::A::B::C+ | Nil)\n\nmore"))
+end
+
+test "every bare export is asked at once" do
+  assert_eq("pub def a(x : Int32) : NoReturn # c2i\nend\npub def b : Array(Int32)\nend\npub def c(y : (Int32 | Nil)) : NoReturn # c2i\nend\npub def d(\n  z : Int32,\n) : NoReturn # c2i\nend",
+    asking_all("pub def a(x : Int32)\nend\npub def b : Array(Int32)\nend\npub def c(y : (Int32 | Nil))\nend\npub def d(\n  z : Int32,\n)\nend", 1))
+end
+
+test "a remark after the signature stays a remark" do
+  assert_eq("pub def a(b : Int32) : NoReturn # not # c2i\nend", asking_return("pub def a(b : Int32) # not\nend", 1))
+end
+
+test "a tuple default for an Enumerable becomes an array" do
+  assert_eq("def a(b : Array(String) = C.to_a)", as_array("def a(b : Array(String) = C)", 1))
+end
+
+test "an unanswered question about a generic def becomes Nil" do
+  assert_eq("pub def go(x : T) : Nil forall T\nend", answered("pub def go(x : T) : NoReturn forall T # c2i\nend"))
+end
+
+test "a tuple given for an array becomes one" do
+  assert_eq("go(a, {\"}\", \"b\"}.to_a) == c", given_array("go(a, {\"}\", \"b\"}) == c", 1, 7))
+end

@@ -1,0 +1,128 @@
+# Rotaları bir ön ek altında toplar; `mount` ile bağlanır. Kendi filtreleri
+# yalnız kendi rotalarını korur.
+module core/router
+
+import std/text
+import compat/http::{HTTPContext}
+import radix::{Tree}
+import core/exceptions::{invalid_path_start}
+import core/filter_handler::{FilterHandler}
+import core/route::{Answer, FilterBlock, ScopedFilters, answering}
+import core/route_table::{RouteTable}
+import core/utils::{matches_path_prefix?, path_starts_with_slash?}
+
+struct RouteDefinition
+  getter method : String
+  getter path : String
+  getter handler : Answer
+
+  def initialize(@method : String, @path : String, @handler : Answer)
+  end
+end
+
+struct FilterDefinition
+  getter type : String
+  getter method : String
+  getter path : String
+  getter handler : Answer
+
+  def initialize(@type : String, @method : String, @path : String, @handler : Answer)
+  end
+end
+
+pub struct MountedFilter
+  getter method : String
+  getter key : String
+  getter block : FilterBlock
+
+  def initialize(@method : String, @key : String, @block : FilterBlock)
+  end
+end
+
+pub class Router
+  getter prefix : String
+  @routes : Array(RouteDefinition) = [] of RouteDefinition
+  @filters : Array(FilterDefinition) = [] of FilterDefinition
+  @routers : Array(Tuple(String, Router)) = [] of Tuple(String, Router)
+
+  def initialize(@prefix : String = "")
+  end
+
+  {% for method in %w[get post put patch delete options query] %}
+    def {{ method.id }}(path : String, &block : HTTPContext -> _) : Nil
+      @routes << RouteDefinition.new({{ method.upcase }}, path, answering(&block))
+    end
+  {% end %}
+
+  {% for type in %w[before after] %}
+    def {{ type.id }}(path : String = "*", &block : HTTPContext -> _) : Nil
+      @filters << FilterDefinition.new({{ type }}, "ALL", path, answering(&block))
+    end
+
+    {% for method in %w[get post put patch delete options query all] %}
+      def {{ type.id }}_{{ method.id }}(path : String = "*", &block : HTTPContext -> _) : Nil
+        @filters << FilterDefinition.new({{ type }}, {{ method.upcase }}, path, answering(&block))
+      end
+    {% end %}
+  {% end %}
+
+  # Kemal'de blok `with router yield` ile koşar; burada parametredir:
+  # `namespace "/users" do |r|`.
+  def namespace(path : String, & : Router -> _) : Nil
+    inner = Router.new
+    yield inner
+    @routers << {path, inner}
+  end
+
+  def mount(path : String, router : Router) : Nil
+    @routers << {path, router}
+  end
+
+  def mount(router : Router) : Nil
+    mount("", router)
+  end
+
+  def register_routes(base : String = "", parents : Array(MountedFilter) = [] of MountedFilter) : Nil
+    prefix = join(base, @prefix)
+    filters = parents + @filters.map { |one| MountedFilter.new(one.method, FilterHandler.key(one.method, one.type), scoped_block(prefix, one)) }
+    FilterHandler::INSTANCE.register_router_filters unless filters.empty?
+    @routes.each do |route|
+      path = join(prefix, route.path)
+      RouteTable::INSTANCE.add(route.method, path, route.handler, scoped_filters(filters, route.method))
+    end
+    @routers.each { |entry| entry[1].register_routes(join(prefix, entry[0]), filters) }
+  end
+
+  private def scoped_filters(filters : Array(MountedFilter), method : String) : ScopedFilters?
+    scoped = {} of String => Array(FilterBlock)
+    filters.each do |filter|
+      next unless filter.method == "ALL" || filter.method == method
+      list = scoped[filter.key]? || [] of FilterBlock
+      list << filter.block
+      scoped[filter.key] = list
+    end
+    scoped.empty? ? nil : scoped
+  end
+
+  # Yolu olan filtre yalnız o yolun altında koşar.
+  private def scoped_block(prefix : String, filter : FilterDefinition) : FilterBlock
+    handler = filter.handler
+    return FilterBlock.new(handler) if filter.path == "*" || filter.path == "/*"
+    given = filter.path
+    given = given[0, given.bytesize - 2] if given.ends_with?("/*")
+    scope = join(prefix, given).chomp('/')
+    unless scope.includes?(":") || scope.includes?("*")
+      return FilterBlock.new(->(context : HTTPContext) { matches_path_prefix?(scope, context.request.path) ? handler.call(context) : "".as(String | Error) })
+    end
+    tree = Tree(Bool).new
+    tree.add("#{scope}/*", true)
+    FilterBlock.new(->(context : HTTPContext) { tree.find(context.request.path).found? ? handler.call(context) : "".as(String | Error) })
+  end
+
+  private def join(a : String, b : String) : String
+    a = a.chomp('/')
+    b = b.lchop('/')
+    return "/#{b}" if a.empty?
+    b.empty? ? a : "#{a}/#{b}"
+  end
+end

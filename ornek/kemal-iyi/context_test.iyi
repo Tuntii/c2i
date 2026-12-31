@@ -1,0 +1,174 @@
+module context_test
+
+import compat/http::{HTTPContext, HTTPHeaders, HTTPRequest}
+import core/filter_handler::{FilterHandler}
+import core/route_handler::{RouteHandler}
+
+import core/context::{Storable}
+import kemal::*
+import spec_helper::*
+
+class TestContextStorageType
+  property id : Int32 = 1
+end
+
+class AnotherContextStorageType
+  property name : String = "kemal-context"
+end
+
+impl Storable for TestContextStorageType
+end
+
+impl Storable for AnotherContextStorageType
+end
+
+test "sets content type" do
+  before_each
+  get "/" do |env|
+    env.response.content_type = "application/json"
+    "Hello"
+  end
+  request = HTTPRequest.new("GET", "/")
+  client_response = call_request_on_app(request)
+  assert_eq("application/json", client_response.headers["Content-Type"])
+end
+
+test "parses headers" do
+  before_each
+  get "/" do |env|
+    name = env.request.headers["name"]
+    "Hello #{name}"
+  end
+  headers = HTTPHeaders.new
+  headers["name"] = "kemal"
+  request = HTTPRequest.new("GET", "/", headers)
+  client_response = call_request_on_app(request)
+  assert_eq("Hello kemal", client_response.body)
+end
+
+test "sets response headers" do
+  before_each
+  get "/" do |env|
+    env.response.headers.add "Accept-Language", "tr"
+  end
+  request = HTTPRequest.new("GET", "/")
+  client_response = call_request_on_app(request)
+  assert_eq("tr", client_response.headers["Accept-Language"])
+end
+
+test "distinguishes a missing key from a stored nil and isolates requests" do
+  before_each
+  first = HTTPContext.new(HTTPRequest.new("GET", "/"))
+  second = HTTPContext.new(HTTPRequest.new("GET", "/"))
+
+  assert_nil(first.get?("key"))
+  assert_panics { first.get("key") }
+  first.set("key", nil)
+  assert_nil(first.get("key"))
+  first.set("key", false)
+  assert(first.get?("key") == false)
+  assert_nil(second.get?("key"))
+end
+
+test "can store primitive types" do
+  before_each
+  before_get "/" do |env|
+    env.set "before_get", "Kemal"
+    env.set "before_get_int", 123
+    env.set "before_get_float", 3.5
+  end
+
+  get "/" do |env|
+    {
+      before_get:       env.get("before_get"),
+      before_get_int:   env.get("before_get_int"),
+      before_get_float: env.get("before_get_float"),
+    }
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  FilterHandler::INSTANCE.call(context)
+  RouteHandler::INSTANCE.call(context)
+
+  assert_eq("Kemal", context.get("before_get"))
+  assert_eq(123, context.get("before_get_int"))
+  assert_eq(3.5, context.get("before_get_float"))
+end
+
+test "can store custom types" do
+  before_each
+  before_get "/" do |env|
+    t = TestContextStorageType.new
+    t.id = 32
+    a = AnotherContextStorageType.new
+
+    env.set "before_get_context_test", t
+    env.set "another_context_test", a
+  end
+
+  get "/" do |env|
+    {
+      before_get_context_test: env.get("before_get_context_test"),
+      another_context_test:    env.get("another_context_test"),
+    }
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  FilterHandler::INSTANCE.call(context)
+  RouteHandler::INSTANCE.call(context)
+
+  assert_eq(32, context.get("before_get_context_test").as(TestContextStorageType).id)
+  assert_eq("kemal-context", context.get("another_context_test").as(AnotherContextStorageType).name)
+end
+
+test "fetches non-existent keys from store with get?" do
+  before_each
+  get "/" { }
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  FilterHandler::INSTANCE.call(context)
+  RouteHandler::INSTANCE.call(context)
+
+  assert_nil(context.get?("non_existent_key"))
+  assert_nil(context.get?("another_non_existent_key"))
+end
+
+test "refreshes route lookup and url params after request method changes" do
+  before_each
+  put "/items/:id" { "ok" }
+
+  request = HTTPRequest.new(
+    "POST",
+    "/items/42",
+    body: "_method=PUT",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded; charset=UTF-8"})
+  )
+
+  context = HTTPContext.new(request)
+
+  assert(context.params.url.empty? == true)
+
+  request.method = "PUT"
+  context.invalidate_route_cache
+
+  assert(context.route_found? == true)
+  assert_eq("42", context.params.url["id"])
+end
+
+test "does not mutate cached radix params across repeated requests" do
+  before_each
+  get "/files/:path" do |env|
+    env.params.url["path"]
+  end
+
+  path = "/%252e%252e%252fsecret.txt"
+  first = call_request_on_app(HTTPRequest.new("GET", "/files#{path}"))
+  second = call_request_on_app(HTTPRequest.new("GET", "/files#{path}"))
+
+  assert_eq("%2e%2e%2fsecret.txt", first.body)
+  assert_eq("%2e%2e%2fsecret.txt", second.body)
+end
+

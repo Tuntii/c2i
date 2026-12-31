@@ -1,0 +1,236 @@
+module upload_cleanup_test
+
+import compat/http::{HTTPContext, HTTPHandler, HTTPHeaders, HTTPRequest}
+import std/dir::{Dir}
+import std/env::{ENV}
+import std/file::{File}
+
+import kemal::*
+import spec_helper::*
+
+# Geçici dosyalar yalnız bu testin klasörüne düşsün diye.
+SPOOL = File.tempfile("kemal-test")
+File.delete(SPOOL)
+Dir.mkdir(SPOOL)
+ENV["TMPDIR"] = SPOOL
+ENV["TEMP"] = SPOOL
+ENV["TMP"] = SPOOL
+
+def spooled : Int32
+  Dir.children(SPOOL).size
+end
+
+# Temporary file paths a request spooled to disk, so a spec can assert they are
+# gone once the request is over.
+UPLOADED_TEMPFILE_PATHS = [] of String
+
+def record_uploads(env : HTTPContext) : Error?
+  files = env.params.files
+  return files if files.is_a?(Error)
+  UPLOADED_TEMPFILE_PATHS << files["file"].path
+  nil
+end
+
+class UploadBlockingHandler < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    return call_next(context) unless context.request.path == "/blocked"
+    record_uploads(context)!
+    context.response.status_code = 403
+    context.response.print "Forbidden"
+    # Sonraki handler'ı bilerek çağırmaz: kimlik denetleyen ara katman böyledir.
+    nil
+  end
+end
+
+private def upload_request(path : String) : HTTPRequest
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="file"; filename="upload.txt"\r
+    Content-Type: text/plain\r
+    \r
+    kemal\r
+    --#{boundary}\r
+    Content-Disposition: form-data; name="token"\r
+    \r
+    invalid\r
+    --#{boundary}--\r
+    MULTIPART
+
+  headers = HTTPHeaders.of({"Content-Type" => "multipart/form-data; boundary=#{boundary}"})
+  HTTPRequest.new("POST", path, headers, body)
+end
+
+private def uploads_request(path : String, names : Array(String)) : HTTPRequest
+  boundary = "AaB03x"
+  body = String.build do |io|
+    names.each_with_index do |name, i|
+      io << "--" << boundary << "\r\n"
+      io << %(Content-Disposition: form-data; name="#{name}"; filename="f#{i}.txt"\r\n\r\n)
+      io << "x\r\n"
+    end
+    io << "--" << boundary << "--\r\n"
+  end
+
+  headers = HTTPHeaders.of({"Content-Type" => "multipart/form-data; boundary=#{boundary}"})
+  HTTPRequest.new("POST", path, headers, body)
+end
+
+private def uploaded_tempfiles_left_on_disk : Array(String)
+  UPLOADED_TEMPFILE_PATHS.select { |path| File.exists?(path) }
+end
+
+test "removes the temporary files of a served request" do
+  before_each
+  UPLOADED_TEMPFILE_PATHS.truncate(0, 0)
+  post "/upload" do |env|
+    failed = record_uploads(env)
+    next failed if failed
+    "Uploaded"
+  end
+
+  assert_eq(200, call_request_on_app(upload_request("/upload")).status)
+
+  assert_eq(1, UPLOADED_TEMPFILE_PATHS.size)
+  assert(uploaded_tempfiles_left_on_disk.empty?)
+end
+
+# A `before` filter reading `params.body` on a multipart request spools every
+# file part to disk, and halting into a custom error handler skips
+# `Kemal::RouteHandler` entirely - which is where cleanup used to live. An
+# unauthenticated client could fill the disk one rejected upload at a time.
+test "removes the temporary files when a before filter halts into a custom error handler" do
+  before_each
+  UPLOADED_TEMPFILE_PATHS.truncate(0, 0)
+  error 403 do
+    "403 Forbidden"
+  end
+
+  before_post("*") do |env|
+    body = env.params.body
+    next body if body.is_a?(Error)
+    if body["token"]? != "valid_secret"
+      record_uploads(env)
+      halt env, status_code: 403, response: "Forbidden"
+    end
+    ""
+  end
+
+  handler_ran = false
+  post "/upload" do
+    handler_ran = true
+    "Uploaded"
+  end
+
+  assert_eq(403, call_request_on_app(upload_request("/upload")).status)
+
+  assert(handler_ran == false)
+  assert_eq(1, UPLOADED_TEMPFILE_PATHS.size)
+  assert(uploaded_tempfiles_left_on_disk.empty?)
+end
+
+test "removes the temporary files when a before filter raises" do
+  before_each
+  UPLOADED_TEMPFILE_PATHS.truncate(0, 0)
+  before_post("*") do |env|
+    record_uploads(env)
+    raise "boom" if env.request.method == "POST"
+    ""
+  end
+
+  post "/upload" do
+    "Uploaded"
+  end
+
+  assert_eq(500, call_request_on_app(upload_request("/upload")).status)
+
+  assert_eq(1, UPLOADED_TEMPFILE_PATHS.size)
+  assert(uploaded_tempfiles_left_on_disk.empty?)
+end
+
+test "removes the temporary files when middleware answers without calling the next handler" do
+  before_each
+  UPLOADED_TEMPFILE_PATHS.truncate(0, 0)
+  Kemal.config.add_handler UploadBlockingHandler.new
+
+  handler_ran = false
+  post "/blocked" do
+    handler_ran = true
+    "Uploaded"
+  end
+
+  assert_eq(403, call_request_on_app(upload_request("/blocked")).status)
+
+  assert(handler_ran == false)
+  assert_eq(1, UPLOADED_TEMPFILE_PATHS.size)
+  assert(uploaded_tempfiles_left_on_disk.empty?)
+end
+
+test "does not build a param parser for a request that never touches params" do
+  before_each
+  UPLOADED_TEMPFILE_PATHS.truncate(0, 0)
+  get "/no-params" do
+    "Hello"
+  end
+
+  context = passed(setup, HTTPRequest.new("GET", "/no-params"))
+
+  assert_nil(context.params?)
+end
+
+test "removes the temporary files already spooled when the request exceeds max_file_uploads" do
+  before_each
+  UPLOADED_TEMPFILE_PATHS.truncate(0, 0)
+  Kemal.config.max_file_uploads = 2
+
+  handler_ran = false
+  post "/upload" do |env|
+    handler_ran = true
+    files = env.params.files
+    # Üçüncü parça yazılmadan reddedilir.
+    assert_eq(2, spooled)
+    next files if files.is_a?(Error)
+    "Uploaded"
+  end
+
+  response = call_request_on_app(uploads_request("/upload", %w[a b c d]))
+  assert_eq(413, response.status)
+  # Says which limit fired, so the 413 can be told apart from a byte-limit one.
+  assert_eq("Too many file parts (max 2)", response.body)
+
+  assert(handler_ran == true)
+  assert_eq(0, spooled)
+end
+
+test "cleans up both kinds of uploads when parsing fields fails partway through" do
+  before_each
+  UPLOADED_TEMPFILE_PATHS.truncate(0, 0)
+  Kemal.config.max_file_uploads = 2
+  post "/upload" do |env|
+    body = env.params.body
+    assert_eq(2, spooled)
+    next body if body.is_a?(Error)
+    "Uploaded"
+  end
+
+  response = call_request_on_app(uploads_request("/upload", %w[docs[] photo extra]))
+  assert_eq(413, response.status)
+  assert_eq(0, spooled)
+end
+
+test "removes the temporary file of an upload a later part with the same name replaced" do
+  before_each
+  UPLOADED_TEMPFILE_PATHS.truncate(0, 0)
+  post "/upload" do |env|
+    files = env.params.files
+    next files if files.is_a?(Error)
+    files["file"].filename.to_s
+  end
+
+  response = call_request_on_app(uploads_request("/upload", %w[file file file]))
+  assert_eq(200, response.status)
+  assert_eq("f2.txt", response.body)
+
+  assert_eq(0, spooled)
+end
+

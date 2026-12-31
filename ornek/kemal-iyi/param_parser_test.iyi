@@ -1,0 +1,687 @@
+module param_parser_test
+
+import compat/http::{HTTPHeaders, HTTPRequest}
+import core/exceptions::{BadRequest, PayloadTooLarge}
+import core/param_parser::{ParamParser}
+import core/route_handler::{RouteHandler}
+import std/file::{File}
+import std/json::{Any}
+
+import kemal::*
+import spec_helper::*
+
+def multipart_request(body : String, boundary : String = "AaB03x") : HTTPRequest
+  headers = HTTPHeaders.of({
+    "Content-Type"      => "multipart/form-data; boundary=#{boundary}",
+    "Transfer-Encoding" => "chunked",
+  })
+
+  HTTPRequest.new("POST", "/", headers, body)
+end
+
+def json_request(content_type : String) : HTTPRequest
+  HTTPRequest.new("POST", "/", body: %({"id": 7}), headers: HTTPHeaders.of({"Content-Type" => content_type}))
+end
+
+# A multipart body of one one-byte file part per name, in order.
+def multipart_files_body(names : Array(String)) : String
+  boundary = "AaB03x"
+  String.build do |body|
+    names.each_with_index do |name, i|
+      body << "--" << boundary << "\r\n"
+      body << %(Content-Disposition: form-data; name="#{name}"; filename="f#{i}.txt"\r\n\r\n)
+      body << "x\r\n"
+    end
+    body << "--" << boundary << "--\r\n"
+  end
+end
+
+test "retains edits to each parameter collection across repeated reads" do
+  before_each
+  parser = ParamParser.new(json_request("application/json"), {"id" => "%2520"})
+
+  assert_eq("%20", parser.url["id"])
+  parser.query["q"] = "changed"
+  assert_ok { parser.body }["field"] = "added"
+  assert_ok { parser.json }["id"] = 42_i64
+
+  assert_eq("%20", parser.url["id"])
+  assert_eq("changed", parser.query["q"])
+  assert_eq("added", assert_ok { parser.body }["field"])
+  assert_eq(42, assert_ok { parser.json }["id"])
+  assert_eq(%({"id": 7}), parser.raw_body)
+end
+
+test "parses query params" do
+  before_each
+  request = HTTPRequest.new("POST", "/?hasan=cemal")
+  query_params = ParamParser.new(request).query
+  assert_eq("cemal", query_params["hasan"])
+end
+
+test "parses multiple values for query params" do
+  before_each
+  request = HTTPRequest.new("POST", "/?hasan=cemal&hasan=lamec")
+  query_params = ParamParser.new(request).query
+  assert_eq(["cemal", "lamec"], query_params.fetch_all("hasan"))
+end
+
+test "parses url params" do
+  before_each
+  add_route("POST", "/hello/:hasan") do |env|
+    "hello #{env.params.url["hasan"]}"
+  end
+  request = HTTPRequest.new("POST", "/hello/cemal")
+  # Radix tree MUST be run to parse url params.
+  context = passed(RouteHandler::INSTANCE, request)
+  url_params = ParamParser.new(request, context.route_lookup.params).url
+  assert_eq("cemal", url_params["hasan"])
+end
+
+test "decodes url params" do
+  before_each
+  add_route("POST", "/hello/:email/:money/:spanish") do |env|
+    email = env.params.url["email"]
+    money = env.params.url["money"]
+    spanish = env.params.url["spanish"]
+    "Hello, #{email}. You have #{money}. The spanish word of the day is #{spanish}."
+  end
+  request = HTTPRequest.new("POST", "/hello/sam%2Bspec%40gmail.com/%2419.99/a%C3%B1o")
+  # Radix tree MUST be run to parse url params.
+  context = passed(RouteHandler::INSTANCE, request)
+  url_params = ParamParser.new(request, context.route_lookup.params).url
+  assert_eq("sam+spec@gmail.com", url_params["email"])
+  assert_eq("$19.99", url_params["money"])
+  assert_eq("año", url_params["spanish"])
+end
+
+test "passes a malformed percent-escape in a url param through unchanged" do
+  before_each
+  add_route("GET", "/tag/:name") { "" }
+  request = HTTPRequest.new("GET", "/tag/100%25%zz%C3")
+  context = passed(RouteHandler::INSTANCE, request)
+  url_params = ParamParser.new(request, context.route_lookup.params).url
+  # `%25` decodes; `%zz` is not an escape and stays; `%C3` alone is a lone
+  # UTF-8 lead byte, decoded as-is.
+  assert_eq("100%%zz\xC3", url_params["name"])
+end
+
+test "parses url-encoded body of a QUERY request" do
+  before_each
+  request = HTTPRequest.new(
+    "QUERY",
+    "/",
+    body: "q=kemal",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded"}),
+  )
+  body_params = assert_ok { ParamParser.new(request).body }
+  assert_eq("kemal", body_params["q"])
+end
+
+test "parses JSON body of a QUERY request" do
+  before_each
+  request = HTTPRequest.new(
+    "QUERY",
+    "/",
+    body: %({"q": "kemal"}),
+    headers: HTTPHeaders.of({"Content-Type" => "application/json"}),
+  )
+  json_params = assert_ok { ParamParser.new(request).json }
+  assert_eq("kemal", json_params["q"])
+end
+
+test "parses request body" do
+  before_each
+
+  request = HTTPRequest.new(
+    "POST",
+    "/?hasan=cemal",
+    body: "name=serdar&age=99",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded"}),
+  )
+
+  query_params = ParamParser.new(request).query
+  {"hasan" => "cemal"}.each do |k, v|
+    assert_eq(v, query_params[k])
+  end
+
+  body_params = assert_ok { ParamParser.new(request).body }
+  {"name" => "serdar", "age" => "99"}.each do |k, v|
+    assert_eq(v, body_params[k])
+  end
+end
+
+test "parses multiple values in request body" do
+  before_each
+
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "hasan=cemal&hasan=lamec",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded"}),
+  )
+
+  body_params = assert_ok { ParamParser.new(request).body }
+  assert_eq(["cemal", "lamec"], body_params.fetch_all("hasan"))
+end
+
+test "parses request body" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "{\"name\": \"Serdar\"}",
+    headers: HTTPHeaders.of({"Content-Type" => "application/json"}),
+  )
+
+  json_params = assert_ok { ParamParser.new(request).json }
+  assert_eq({"name" => "Serdar"}.to_s, json_params.to_s)
+end
+
+test "parses request body when passed charset" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "{\"name\": \"Serdar\"}",
+    headers: HTTPHeaders.of({"Content-Type" => "application/json; charset=utf-8"}),
+  )
+
+  json_params = assert_ok { ParamParser.new(request).json }
+  assert_eq({"name" => "Serdar"}.to_s, json_params.to_s)
+end
+
+test "parses request body for array" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "[1]",
+    headers: HTTPHeaders.of({"Content-Type" => "application/json"}),
+  )
+
+  json_params = assert_ok { ParamParser.new(request).json }
+  assert_eq({"_json" => [1]}.to_s, json_params.to_s)
+end
+
+test "parses request body and query params" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/?foo=bar",
+    body: "[1]",
+    headers: HTTPHeaders.of({"Content-Type" => "application/json"}),
+  )
+
+  query_params = ParamParser.new(request).query
+  {"foo" => "bar"}.each do |k, v|
+    assert_eq(v, query_params[k])
+  end
+
+  json_params = assert_ok { ParamParser.new(request).json }
+  assert_eq({"_json" => [1]}.to_s, json_params.to_s)
+end
+
+test "handles no request body" do
+  before_each
+  request = HTTPRequest.new(
+    "GET",
+    "/",
+    headers: HTTPHeaders.of({"Content-Type" => "application/json"}),
+  )
+
+  url_params = ParamParser.new(request).url
+  assert_eq({} of String => String, url_params)
+
+  query_params = ParamParser.new(request).query
+  assert_eq("", query_params.to_s)
+
+  body_params = assert_ok { ParamParser.new(request).body }
+  assert_eq("", body_params.to_s)
+
+  json_params = assert_ok { ParamParser.new(request).json }
+  assert_eq({} of String => String | Int64 | Float64 | Bool | Hash(String, Any) | Array(Any)?, json_params)
+end
+
+test "does not parse request body" do
+  before_each
+
+  request = HTTPRequest.new(
+    "POST",
+    "/?hasan=cemal",
+    body: "name=serdar&age=99",
+    headers: HTTPHeaders.of({"Content-Type" => "text/plain"}),
+  )
+
+  query_params = ParamParser.new(request).query
+  assert_eq("cemal", query_params["hasan"])
+
+  body_params = assert_ok { ParamParser.new(request).body }
+  assert_eq("", body_params.to_s)
+end
+
+test "applies the body limit even when all bytes are buffered" do
+  before_each
+  Kemal.config.max_request_body_size = 5
+  body = "abcdef"
+  parser = ParamParser.new(HTTPRequest.new("POST", "/", body: body))
+
+  assert_error(PayloadTooLarge) { parser.raw_body }
+end
+
+test "returns raw body for url-encoded form" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "name=serdar&age=99",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded"}),
+  )
+
+  parser = ParamParser.new(request)
+  assert_eq("name=serdar&age=99", parser.raw_body)
+  assert_eq("serdar", assert_ok { parser.body }["name"])
+  assert_eq("99", assert_ok { parser.body }["age"])
+end
+
+test "returns raw body for JSON" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "{\"name\": \"Serdar\"}",
+    headers: HTTPHeaders.of({"Content-Type" => "application/json"}),
+  )
+
+  parser = ParamParser.new(request)
+  assert_eq("{\"name\": \"Serdar\"}", parser.raw_body)
+  assert_eq("Serdar", assert_ok { parser.json }["name"])
+end
+
+test "caches body so it can be accessed multiple times" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "foo=bar&baz=qux",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded"}),
+  )
+
+  parser = ParamParser.new(request)
+  assert_eq("foo=bar&baz=qux", parser.raw_body)
+  assert_eq("foo=bar&baz=qux", parser.raw_body)
+  assert_eq("bar", assert_ok { parser.body }["foo"])
+  assert_eq("foo=bar&baz=qux", parser.raw_body)
+end
+
+test "returns the body whatever its content type" do
+  before_each
+  # It used to come back empty for anything but a form or JSON body, so a
+  # `text/plain` or XML request looked like it had none.
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "some body",
+    headers: HTTPHeaders.of({"Content-Type" => "text/plain"}),
+  )
+
+  assert_eq("some body", ParamParser.new(request).raw_body)
+end
+
+test "returns the body when content-type is missing" do
+  before_each
+  request = HTTPRequest.new("POST", "/", body: "some body")
+
+  assert_eq("some body", ParamParser.new(request).raw_body)
+end
+
+test "applies the body limit to any content type" do
+  before_each
+  Kemal.config.max_request_body_size = 4
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "some body",
+    headers: HTTPHeaders.of({"Content-Type" => "text/plain"}),
+  )
+
+  assert_error(PayloadTooLarge) do
+    ParamParser.new(request).raw_body
+  end
+end
+
+test "does not read a multipart body, which parse_files streams" do
+  before_each
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="field"\r
+    \r
+    hello\r
+    --#{boundary}--\r
+    MULTIPART
+  parser = ParamParser.new(multipart_request(body, boundary))
+
+  assert_eq("", parser.raw_body)
+  assert_eq("hello", assert_ok { parser.body }["field"])
+end
+
+test "keeps the buffered body available after parsing JSON" do
+  before_each
+  data = %({"name":"Kemal","nested":{"key":3}})
+  body = data
+  request = HTTPRequest.new("POST", "/", HTTPHeaders.of({"Content-Type" => "application/json"}), body)
+  parser = ParamParser.new(request)
+  assert_eq(3, assert_ok { parser.json }["nested"].as(Hash(String, Any))["key"].as_i)
+  assert_eq(data, parser.raw_body)
+end
+
+test "parses a structured-syntax +json type" do
+  before_each
+  # RFC 6839: `application/vnd.api+json`, `application/ld+json`, ... are JSON.
+  assert_eq(7, assert_ok { ParamParser.new(json_request("application/vnd.api+json")).json }["id"])
+  assert_eq(7, assert_ok { ParamParser.new(json_request("application/ld+json; charset=utf-8")).json }["id"])
+end
+
+test "matches the media type case-insensitively" do
+  before_each
+  assert_eq(7, assert_ok { ParamParser.new(json_request("Application/JSON")).json }["id"])
+end
+
+test "does not take a type that merely starts with application/json for JSON" do
+  before_each
+  assert(assert_ok { ParamParser.new(json_request("application/jsonp")).json }.empty?)
+end
+
+test "raises PayloadTooLarge when body exceeds limit" do
+  before_each
+  Kemal.config.max_request_body_size = 10
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "12345678901",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded"}),
+  )
+
+  assert_error(PayloadTooLarge) do
+    ParamParser.new(request).body
+  end
+end
+
+test "raises PayloadTooLarge when Content-Length exceeds limit" do
+  before_each
+  Kemal.config.max_request_body_size = 10
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "1",
+    headers: HTTPHeaders.of({
+      "Content-Type" => "application/x-www-form-urlencoded",
+    }),
+  )
+  request.headers["Content-Length"] = "11"
+
+  assert_error(PayloadTooLarge) do
+    ParamParser.new(request).body
+  end
+end
+
+test "parses body when size is within limit" do
+  before_each
+  Kemal.config.max_request_body_size = 20
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "name=serdar",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded"}),
+  )
+
+  body_params = assert_ok { ParamParser.new(request).body }
+  assert_eq("serdar", body_params["name"])
+end
+
+test "raises PayloadTooLarge for JSON body exceeding limit" do
+  before_each
+  Kemal.config.max_request_body_size = 10
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "{\"foo\":\"bar\"}",
+    headers: HTTPHeaders.of({"Content-Type" => "application/json"}),
+  )
+
+  assert_error(PayloadTooLarge) do
+    ParamParser.new(request).json
+  end
+end
+
+test "raises PayloadTooLarge for chunked multipart form fields" do
+  before_each
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="field"\r
+    \r
+    abcdefghijk\r
+    --#{boundary}--\r
+    MULTIPART
+
+  Kemal.config.max_request_body_size = body.bytesize - 1
+  request = multipart_request(body, boundary)
+
+  assert_error(PayloadTooLarge) do
+    ParamParser.new(request).body
+  end
+end
+
+test "raises PayloadTooLarge for chunked multipart file uploads" do
+  before_each
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="file"; filename="huge.txt"\r
+    Content-Type: text/plain\r
+    \r
+    abcdefghijk\r
+    --#{boundary}--\r
+    MULTIPART
+
+  Kemal.config.max_request_body_size = body.bytesize - 1
+  request = multipart_request(body, boundary)
+
+  assert_error(PayloadTooLarge) do
+    ParamParser.new(request).files
+  end
+end
+
+test "raises PayloadTooLarge when multipart form field exceeds its own limit" do
+  before_each
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="field"\r
+    \r
+    abcdefghijk\r
+    --#{boundary}--\r
+    MULTIPART
+
+  Kemal.config.max_request_body_size = body.bytesize + 100
+  Kemal.config.max_multipart_form_field_size = 5
+  request = multipart_request(body, boundary)
+
+  assert_error(PayloadTooLarge) do
+    ParamParser.new(request).body
+  end
+end
+
+test "parses multipart form field within its own limit" do
+  before_each
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="field"\r
+    \r
+    hello\r
+    --#{boundary}--\r
+    MULTIPART
+
+  Kemal.config.max_request_body_size = body.bytesize + 100
+  Kemal.config.max_multipart_form_field_size = 10
+  request = multipart_request(body, boundary)
+
+  assert_eq("hello", assert_ok { ParamParser.new(request).body }["field"])
+end
+
+# These drive the parser directly, without the handler chain that would
+# unwind its temporary files, so each spec cleans up after the parser itself.
+test "raises PayloadTooLarge when a request carries more file parts than max_file_uploads" do
+  before_each
+  Kemal.config.max_file_uploads = 2
+  parser = ParamParser.new(multipart_request(multipart_files_body(%w[a b c])))
+
+  assert_eq("Too many file parts (max 2)", assert_error(PayloadTooLarge) { parser.files }.message)
+  parser.cleanup_temporary_files
+end
+
+test "accepts exactly max_file_uploads file parts" do
+  before_each
+  Kemal.config.max_file_uploads = 2
+  parser = ParamParser.new(multipart_request(multipart_files_body(%w[a b])))
+
+  assert_eq(%w[a b], assert_ok { parser.files }.keys)
+  parser.cleanup_temporary_files
+end
+
+test "counts array file parts against the limit" do
+  before_each
+  Kemal.config.max_file_uploads = 2
+  parser = ParamParser.new(multipart_request(multipart_files_body(%w[a[] a[] a[]])))
+
+  assert_error(PayloadTooLarge) do
+    parser.files
+  end
+  parser.cleanup_temporary_files
+end
+
+test "does not count form fields without a filename" do
+  before_each
+  Kemal.config.max_file_uploads = 1
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="one"\r
+    \r
+    1\r
+    --#{boundary}\r
+    Content-Disposition: form-data; name="two"\r
+    \r
+    2\r
+    --#{boundary}\r
+    Content-Disposition: form-data; name="file"; filename="f.txt"\r
+    \r
+    x\r
+    --#{boundary}--\r
+    MULTIPART
+  parser = ParamParser.new(multipart_request(body, boundary))
+  assert_eq(["file"], assert_ok { parser.files }.keys)
+  assert_eq("2", assert_ok { parser.body }["two"])
+  parser.cleanup_temporary_files
+end
+
+test "refuses every file part when max_file_uploads is 0" do
+  before_each
+  Kemal.config.max_file_uploads = 0
+  request = multipart_request(multipart_files_body(%w[a]))
+
+  assert_error(PayloadTooLarge) do
+    ParamParser.new(request).files
+  end
+end
+
+test "shares one multipart parse between grouped uploads, single uploads and fields" do
+  before_each
+  body = <<-MULTIPART
+    --AaB03x\r
+    Content-Disposition: form-data; name="docs[]"; filename="f0.txt"\r
+    \r
+    first\r
+    --AaB03x\r
+    Content-Disposition: form-data; name="title"\r
+    \r
+    example\r
+    --AaB03x\r
+    Content-Disposition: form-data; name="photo"; filename="f1.txt"\r
+    \r
+    photo\r
+    --AaB03x\r
+    Content-Disposition: form-data; name="docs[]"; filename="f2.txt"\r
+    \r
+    last\r
+    --AaB03x--\r
+    MULTIPART
+  parser = ParamParser.new(multipart_request(body))
+
+  docs = assert_ok { parser.all_files }["docs[]"]
+  assert_eq(%w[f0.txt f2.txt], docs.map { |one| one.filename.to_s })
+  photo = assert_ok { parser.files }["photo"]
+  assert_eq("f1.txt", photo.filename)
+  assert_eq("example", assert_ok { parser.body }["title"])
+  assert(assert_ok { parser.all_files }["docs[]"] == docs)
+  parser.cleanup_temporary_files
+  (docs + [photo]).each { |upload| assert(!File.exists?(upload.path)) }
+  parser.cleanup_temporary_files
+end
+
+test "parses the body on first access" do
+  before_each
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="files[]"; filename="a.txt"\r
+    \r
+    a\r
+    --#{boundary}\r
+    Content-Disposition: form-data; name="files[]"; filename="b.txt"\r
+    \r
+    b\r
+    --#{boundary}--\r
+    MULTIPART
+  parser = ParamParser.new(multipart_request(body, boundary))
+
+  assert_eq(["a.txt", "b.txt"], assert_ok { parser.all_files }["files[]"].map { |one| one.filename.to_s })
+  parser.cleanup_temporary_files
+end
+
+test "reads the spooled upload through path and open" do
+  before_each
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="file"; filename="upload.txt"\r
+    \r
+    kemal is fast\r
+    --#{boundary}--\r
+    MULTIPART
+  parser = ParamParser.new(multipart_request(body, boundary))
+
+  upload = assert_ok { parser.files }["file"]
+  assert_eq("kemal is fast", File.read(upload.path))
+  parser.cleanup_temporary_files
+end
+
+test "reports the size it wrote, not the size the part claimed" do
+  before_each
+  boundary = "AaB03x"
+  body = <<-MULTIPART
+    --#{boundary}\r
+    Content-Disposition: form-data; name="file"; filename="upload.txt"; size=999\r
+    \r
+    kemal is fast\r
+    --#{boundary}--\r
+    MULTIPART
+  parser = ParamParser.new(multipart_request(body, boundary))
+
+  assert_eq(13, assert_ok { parser.files }["file"].size)
+  parser.cleanup_temporary_files
+end
+

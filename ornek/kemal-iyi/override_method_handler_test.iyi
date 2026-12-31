@@ -1,0 +1,95 @@
+module override_method_handler_test
+
+import compat/http::{HTTPHeaders, HTTPRequest}
+import core/handlers::{OverrideMethodHandler}
+
+import kemal::*
+import spec_helper::*
+
+test "does not override method without _method for POST requests" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "_not_method=PATCH",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded; charset=UTF-8"})
+  )
+
+  context = passed(OverrideMethodHandler::INSTANCE, request)
+
+  assert_eq("POST", context.request.method)
+end
+
+test "does not override method with _method=QUERY for POST requests" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "_method=QUERY",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded; charset=UTF-8"})
+  )
+
+  context = passed(OverrideMethodHandler::INSTANCE, request)
+
+  assert_eq("POST", context.request.method)
+end
+
+test "overrides method with _method for POST requests" do
+  before_each
+  request = HTTPRequest.new(
+    "POST",
+    "/",
+    body: "_method=PATCH",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded; charset=UTF-8"})
+  )
+
+  context = passed(OverrideMethodHandler::INSTANCE, request)
+
+  assert_eq("PATCH", context.request.method)
+end
+
+test "routes POST with _method=PUT to PUT handler in real app" do
+  before_each
+  use OverrideMethodHandler::INSTANCE
+
+  put "/items/:id" do |env|
+    "updated #{env.params.url["id"]}"
+  end
+
+  request = HTTPRequest.new(
+    "POST",
+    "/items/42",
+    body: "_method=PUT",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded; charset=UTF-8"})
+  )
+
+  response = call_request_on_app(request)
+
+  assert_eq(200, response.status)
+  assert_eq("updated 42", response.body)
+end
+
+test "does not override method when _method is not allowed" do
+  before_each
+  use OverrideMethodHandler::INSTANCE
+
+  post "/items/:id" do |env|
+    "posted #{env.params.url["id"]}"
+  end
+
+  put "/items/:id" do |env|
+    "updated #{env.params.url["id"]}"
+  end
+
+  request = HTTPRequest.new(
+    "POST",
+    "/items/42",
+    body: "_method=TRACE",
+    headers: HTTPHeaders.of({"Content-Type" => "application/x-www-form-urlencoded; charset=UTF-8"})
+  )
+
+  response = call_request_on_app(request)
+
+  assert_eq(200, response.status)
+  assert_eq("posted 42", response.body)
+end

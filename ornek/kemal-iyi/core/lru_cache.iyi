@@ -1,0 +1,85 @@
+module core/lru_cache
+
+class Node(K, V)
+  property key : K
+  property value : V
+  property prev : Node(K, V)? = nil
+  property next : Node(K, V)? = nil
+
+  def initialize(@key : K, @value : V)
+  end
+end
+
+# Dolunca en uzun süredir sorulmayanı atar; hepsi O(1).
+pub class LRUCache(K, V)
+  getter capacity : Int32
+  @map : Hash(K, Node(K, V))
+  @head : Node(K, V)? = nil
+  @tail : Node(K, V)? = nil
+
+  def initialize(@capacity : Int32)
+    @map = {} of K => Node(K, V)
+  end
+
+  def size : Int32
+    @map.size
+  end
+
+  def get(key : K) : V?
+    node = @map[key]?
+    return nil unless node
+    touch(node)
+    node.value
+  end
+
+  def put(key : K, value : V) : Nil
+    return if @capacity <= 0
+    if node = @map[key]?
+      node.value = value
+      touch(node)
+      return
+    end
+    if @map.size >= @capacity && (oldest = @tail)
+      delete(oldest.key)
+    end
+    node = Node(K, V).new(key, value)
+    @map[key] = node
+    push(node)
+  end
+
+  def delete(key : K) : Nil
+    if node = @map.delete(key)
+      unlink(node)
+    end
+  end
+
+  # Blok silmenin ortasında listeyi değiştirmesin.
+  def delete_if(& : K, V -> Bool) : Nil
+    node = @head
+    while current = node
+      node = current.next
+      delete(current.key) if yield current.key, current.value
+    end
+  end
+
+  private def touch(node : Node(K, V)) : Nil
+    return if node == @head
+    unlink(node)
+    push(node)
+  end
+
+  private def unlink(node : Node(K, V)) : Nil
+    before = node.prev
+    after = node.next
+    before ? (before.next = after) : (@head = after)
+    after ? (after.prev = before) : (@tail = before)
+  end
+
+  private def push(node : Node(K, V)) : Nil
+    first = @head
+    node.prev = nil
+    node.next = first
+    first ? (first.prev = node) : (@tail = node)
+    @head = node
+  end
+end

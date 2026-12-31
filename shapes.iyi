@@ -1,0 +1,150 @@
+# Tür gövdesinin şekli: `include Comparable(T)` ve `IO` alt sınıfı.
+module shapes
+
+import std/text
+import std/regex::{Regex}
+import mask::{mask}
+
+OPEN    = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(class|struct|module|enum|trait)\\s+([A-Z][A-Za-z0-9_:]*)(\\([^)]*\\))?(?:\\s*<\\s*(\\S+))?")
+MIX     = Regex.new("^\\s*include\\s+(Comparable|Enumerable)\\((.+)\\)\\s*$")
+MAKES   = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+initialize\\b.*$")
+TYPED   = Regex.new("^def [a-z_][A-Za-z0-9_]*[?!]?(?:\\(.*\\))? : \\S")
+FIXED   = Regex.new("^[A-Z][A-Za-z0-9_]*\\s*=[^=]")
+ORDER   = Regex.new("^(\\s*def\\s+<=>\\(other(?:\\s*:\\s*[^)]+)?\\))\\s*$")
+LEVEL   = Regex.new("^(\\s*)def\\s+[a-z_{]")
+RESULT  = Regex.new("(\\)|def\\s+\\S+)\\s*:\\s*[A-Z(]")
+GUESSES = {
+  Regex.new("([(\\s][a-z_][a-z0-9_]*) = (Program\\.args|ARGV)\\b") => "\\1 : Array(String) = \\2",
+  Regex.new("([(\\s][a-z_][a-z0-9_]*) = (true|false)\\b")          => "\\1 : Bool = \\2",
+  Regex.new("([(\\s][a-z_][a-z0-9_]*) = ([0-9]+)\\b")               => "\\1 : Int32 = \\2",
+  Regex.new("([(\\s][a-z_][a-z0-9_]*) = (\"[^\"]*\")")               => "\\1 : String = \\2",
+}
+SETTER  = Regex.new("^(\\s*)setter\\s+([a-z_][a-z0-9_]*)\\s*:\\s*(.+?)\\s*$")
+EQUAL   = Regex.new("^(\\s*)def_equals_and_hash\\s+(.+?)\\s*$")
+WRITES  = Regex.new("^(\\s*)def\\s+(to_s|inspect)\\(([a-z_]+)\\s*:\\s*IO\\).*$")
+SHARED  = Regex.new("^class_getter[ (]([a-z_][a-z0-9_]*)\\)?\\s*(?::\\s*[^{]+)?\\{\\s*(([A-Z][A-Za-z0-9_:]*)\\.new.*?)\\s*\\}\\s*$")
+VERSION = Regex.new("\\{\\{\\s*`shards version[^`]*`[^}]*\\}\\}")
+
+struct Type
+  getter depth : Int32
+  getter name : String
+  getter params : String
+  getter base : String
+
+  def initialize(@depth : Int32, @name : String, @params : String, @base : String)
+  end
+end
+
+pub def shapes(text : String, version : String) : String
+  text = text.gsub(VERSION, version.inspect) if VERSION === text
+  lines = text.split("\n")
+  codes = mask(text).split("\n")
+  body = [] of String
+  open = [] of Type
+  impls = [] of String
+  codes.each_with_index do |code, index|
+    line = lines[index]
+    if code.strip.empty?
+      body << line
+      next
+    end
+    depth = line.size - line.lstrip.size
+    # Crystal'in `protected`ı aynı ad alanına açıktır; ad alanı artık birkaç modül.
+    line = line.sub("protected ", "") if code.lstrip.starts_with?("protected ")
+    line = "pub #{line}" if depth == 0 && (FIXED === code || TYPED === code || code.starts_with?("macro "))
+    # Modülün kendi def'i Crystal'de her yerden çağrılır; `{% for %}` içindeki de.
+    if (head = LEVEL.match(code)) && open.empty? && (depth == 0 || looped?(codes, index, depth))
+      line = "#{head[1]}#{line.starts_with?("pub ") ? "" : "pub "}#{guessed(line[depth..-1])}"
+      line += " : Nil" if depth > 0 && !(RESULT === code)
+    end
+    if order = ORDER.match(code)
+      line = "#{order[1]} : Int32"
+    end
+    if type = OPEN.match(code)
+      open << Type.new(depth, type[2], type[3]? || "", type[4]? || "")
+      if type[4]? == "IO"
+        line = line.rstrip.chomp("IO") + "CustomIO"
+      end
+    elsif !open.empty? && (mixed = MIX.match(code))
+      impls << written_impl(open, mixed[1], mixed[2])
+      next
+    elsif !open.empty? && open[-1].base == "IO" && MAKES === code
+      # Gövdede `super` yoksa alanlar boş kalır.
+      body << line
+      body << "#{" " * depth}  super()" unless supers?(codes, index, depth)
+      next
+    end
+    if (setter = SETTER.match(line)) && !open.empty?
+      # iyi'de `setter` yok.
+      type = setter[3].partition(" = ")[0]
+      body << "#{setter[1]}@#{setter[2]} : #{setter[3]}" << "" << "#{setter[1]}def #{setter[2]}=(value : #{type}) : #{type}"
+      body << "#{setter[1]}  @#{setter[2]} = value" << "#{setter[1]}end"
+      next
+    end
+    if (equal = EQUAL.match(code)) && !open.empty?
+      pad = equal[1]
+      fields = equal[2].split(",").map(&.strip)
+      same = fields.map { |field| "#{field} == other.#{field}" }.join(" && ")
+      body << "#{pad}def ==(other : self) : Bool" << "#{pad}  #{same}" << "#{pad}end" << ""
+      body << "#{pad}def hash : Int32" << "#{pad}  {#{fields.join(", ")}}.hash" << "#{pad}end"
+      next
+    end
+    if (writes = WRITES.match(code)) && !open.empty?
+      pad = writes[1]
+      body << "#{pad}def #{writes[2]} : String" << "#{pad}  Compat::Crystal.text_of { |sink| #{writes[2]}(sink) }" << "#{pad}end" << ""
+    elsif shared = SHARED.match(line)
+      kept = "#{shared[1].upcase}_ONCE"
+      line = "#{kept} = #{shared[2]}\n\npub def #{shared[1]} : #{shared[3]}\n  #{kept}\nend"
+    end
+    body << line
+    if code.strip == "end" && !open.empty? && open[-1].depth == depth
+      open.pop
+      if depth == 0 && !impls.empty?
+        impls.each { |one| body << "" << one }
+        impls = [] of String
+      end
+    end
+  end
+  body.join("\n")
+end
+
+# Bu def bir makro döngüsünün mü içinde, bir türün mü?
+private def looped?(codes : Array(String), from : Int32, depth : Int32) : Bool
+  index = from - 1
+  while index >= 0 && depth > 0
+    code = codes[index]
+    inner = code.size - code.lstrip.size
+    if !code.strip.empty? && inner < depth
+      return false unless code.lstrip.starts_with?("{%")
+      depth = inner
+    end
+    index -= 1
+  end
+  depth == 0
+end
+
+# Tipi yazılmamış, varsayılanından belli parametreler.
+private def guessed(line : String) : String
+  GUESSES.each { |pattern, put| line = line.gsub(pattern, put) }
+  line
+end
+
+private def written_impl(open : Array(Type), name : String, given : String) : String
+  type = open[-1]
+  path = open.map(&.name).join("::")
+  params = type.params.lchop('(').chomp(")")
+  text = "impl #{name} for #{path}#{type.params}#{params.empty? ? "" : " forall #{params}"}"
+  text += "\n  type Elem = #{given}" if name == "Enumerable"
+  "#{text}\nend"
+end
+
+private def supers?(codes : Array(String), from : Int32, depth : Int32) : Bool
+  index = from + 1
+  while index < codes.size
+    code = codes[index]
+    return true if code.strip.starts_with?("super")
+    return false if code.strip == "end" && code.size - code.lstrip.size == depth
+    index += 1
+  end
+  false
+end

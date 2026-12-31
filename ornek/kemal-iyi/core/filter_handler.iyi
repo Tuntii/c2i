@@ -1,0 +1,156 @@
+module core/filter_handler
+
+import std/text
+import compat/http::{HTTPContext, HTTPHandler}
+import radix::{Tree}
+import core/config::{config}
+import core/context
+import core/exceptions::{CustomException}
+import core/route::{Answer, FilterBlock, ScopedFilters}
+import core/route_table::{RouteTable}
+
+# Bir filtre yolu ve kendi ağacı. Hepsi tek ağaçta olsaydı yalnız en özel yol
+# koşardı: `before_all "/api/*"`, `/api/public` de tanımlıysa atlanırdı.
+class PathFilter
+  getter path : String
+  getter blocks : Array(FilterBlock) = [] of FilterBlock
+  @tree : Tree(Bool) = Tree(Bool).new
+  @literal : String
+
+  def initialize(@path : String)
+    @tree.add(@path, true)
+    marker = @path.index(":") || @path.bytesize
+    if star = @path.index("*")
+      marker = star if star < marker
+    end
+    # İlk `:` ya da `*`dan önceki düz metin; sondaki `/` hoş görüldüğü için atılır.
+    @literal = @path[0, marker].chomp('/')
+  end
+
+  def matches?(path : String) : Bool
+    return false unless path.starts_with?(@literal)
+    path == @path || @tree.find(path).found?
+  end
+end
+
+pub class FilterHandler < HTTPHandler
+  INSTANCE = new
+
+  @global : Hash(String, Array(FilterBlock)) = {} of String => Array(FilterBlock)
+  @paths : Hash(String, Array(PathFilter)) = {} of String => Array(PathFilter)
+  @router_filters : Bool = false
+
+  def initialize
+  end
+
+  def clear : Nil
+    @global = {} of String => Array(FilterBlock)
+    @paths = {} of String => Array(PathFilter)
+    @router_filters = false
+  end
+
+  # Sıra: `before_all -> before_x -> rota -> after_x -> after_all`. Rotanın
+  # döndürdüğü hata `after` filtrelerini atlar, Kemal'deki `raise` gibi.
+  def call(context : HTTPContext) : Error?
+    path = context.request.path
+    route = context.route?
+    unless route
+      # Rotasız istek de `before_all`dan geçer; yoksa kimlik denetimi 404 ve
+      # 405 sayfalarında atlanırdı.
+      run("ALL", path, "before", context, unrouted_filters(path))!
+      return call_next(context)
+    end
+
+    # `GET` rotasının karşıladığı `HEAD`, `before_get`ten kaçamaz.
+    method = context.request.method
+    route_method = context.effective_route_method
+    scoped = route.filters
+    run("ALL", path, "before", context, scoped)!
+    run(method, path, "before", context, scoped)!
+    run(route_method, path, "before", context, scoped)! unless route_method == method
+    status = context.response.status_code
+    return CustomException.new(status) if config.error_handlers.has_key?(status)
+
+    call_next(context)!
+    run(route_method, path, "after", context, scoped)! unless route_method == method
+    run(method, path, "after", context, scoped)!
+    run("ALL", path, "after", context, scoped)
+  end
+
+  def add(verb : String, path : String, type : String, filter : FilterBlock) : Nil
+    register
+    key = FilterHandler.key(verb, type)
+    if path == "*" || path == "/*"
+      list = @global[key]? || [] of FilterBlock
+      list << filter
+      @global[key] = list
+      return
+    end
+    known = @paths[key]? || [] of PathFilter
+    @paths[key] = known
+    found = known.find { |one| one.path == path }
+    unless found
+      found = PathFilter.new(path)
+      known << found
+    end
+    found.blocks << filter
+  end
+
+  def register : Nil
+    config.add_filter_handler(self)
+  end
+
+  def register_router_filters : Nil
+    @router_filters = true
+    register
+  end
+
+  def self.key(verb : String, type : String) : String
+    "#{type}/#{verb}"
+  end
+
+  private def unrouted_filters(path : String) : ScopedFilters?
+    return nil unless @router_filters
+    route = RouteTable::INSTANCE.on_path(path)
+    route ? route.filters : nil
+  end
+
+  # Genel filtreler, sonra yolu uyan her filtre yazılış sırasıyla, sonra
+  # rotanın kendi filtreleri. Cevabı kapatan `before` filtresinden sonra
+  # başka `before` koşmaz; `after`lar hep koşar.
+  private def run(verb : String, path : String, type : String, context : HTTPContext, scoped : ScopedFilters?) : Error?
+    before = type == "before"
+    return nil if before && context.response.closed?
+    return nil if @global.empty? && @paths.empty? && scoped.nil?
+    key = FilterHandler.key(verb, type)
+    if blocks = @global[key]?
+      run(blocks, before, context)!
+    end
+    if known = @paths[key]?
+      ran = [] of FilterBlock
+      known.each do |filter|
+        next unless filter.matches?(path)
+        filter.blocks.each do |block|
+          return nil if before && context.response.closed?
+          if block.shared?
+            next if ran.any? { |one| one == block }
+            ran << block
+          end
+          block.call(context)!
+        end
+      end
+    end
+    if scoped && (blocks = scoped[key]?)
+      run(blocks, before, context)!
+    end
+    nil
+  end
+
+  private def run(blocks : Array(FilterBlock), before : Bool, context : HTTPContext) : Error?
+    blocks.each do |block|
+      return nil if before && context.response.closed?
+      block.call(context)!
+    end
+    nil
+  end
+end

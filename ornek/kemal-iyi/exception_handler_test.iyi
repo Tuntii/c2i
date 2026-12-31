@@ -1,0 +1,714 @@
+module exception_handler_test
+
+import compat/http::{HTTPContext, HTTPHeaders, HTTPRequest, wire}
+import core/exception_handler::{ExceptionHandler}
+import core/exceptions::{PayloadTooLarge}
+import core/route_handler::{RouteHandler}
+import std/json::{JSON}
+
+import kemal::*
+import spec_helper::*
+
+class CustomExceptionType
+end
+
+class ChildCustomExceptionType < CustomExceptionType
+end
+
+impl Error for CustomExceptionType
+  def message : String
+    self.is_a?(ChildCustomExceptionType) ? "child" : "custom"
+  end
+end
+
+test "renders 404 on route not found" do
+  before_each
+  get "/" do
+    "Hello"
+  end
+
+  request = HTTPRequest.new("GET", "/asd")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(404, response.status)
+end
+
+test "answers an unmatched route with 404 through the full chain without a custom handler" do
+  before_each
+  # Without a registered `error 404` this used to fall through as an empty
+  # `200` - which is what every request in the `test` environment got, since
+  # only `Kemal.run` outside it registered the page.
+  get "/" do
+    "Hello"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/nope"))
+  assert_eq(404, response.status)
+  assert_eq("text/plain", response.headers["Content-Type"])
+  assert_eq("Not Found", response.body)
+end
+
+test "drops the unsatisfied range when an exception replaces a 416 with the built-in 500 page" do
+  before_each
+  Kemal.config.env = "production"
+  get "/" do |env|
+    env.response.status_code = 416
+    env.response.headers["Content-Range"] = "bytes */16"
+    raise "failed download"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(500, response.status)
+  assert_nil(response.headers["Content-Range"]?)
+end
+
+test "drops a manually set range before a custom exception handler runs" do
+  before_each
+  error CustomExceptionType do |env, _|
+    env.response.headers["Content-Range"]? || "no range"
+  end
+  get "/" do |env|
+    env.response.headers["Content-Range"] = "bytes 1-4/16"
+    next CustomExceptionType.new
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(500, response.status)
+  assert_nil(response.headers["Content-Range"]?)
+  assert_eq("no range", response.body)
+end
+
+test "drops the resource size if a custom 416 handler returns a different status" do
+  before_each
+  error 416 do |env|
+    env.response.status_code = 500
+    "failed download"
+  end
+  get "/" do |env|
+    env.response.status_code = 416
+    env.response.headers["Content-Range"] = "bytes */16"
+    ""
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(500, response.status)
+  assert_nil(response.headers["Content-Range"]?)
+end
+
+test "keeps the resource size when rendering a custom 416 page" do
+  before_each
+  error 416 { "out of range" }
+  get "/" do |env|
+    env.response.status_code = 416
+    env.response.headers["Content-Range"] = "bytes */16"
+    env.response.content_length = 0
+    ""
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(416, response.status)
+  assert_eq("bytes */16", response.headers["Content-Range"])
+  assert_eq("out of range", response.body)
+end
+
+test "respects the resource size supplied by a custom 416 handler" do
+  before_each
+  error 416 do |env|
+    env.response.headers["Content-Range"] = "bytes */32"
+    "out of range"
+  end
+  get "/" do |env|
+    env.response.status_code = 416
+    env.response.headers["Content-Range"] = "bytes */16"
+    ""
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(416, response.status)
+  assert_eq("bytes */32", response.headers["Content-Range"])
+end
+
+test "recalculates the length and drops the discarded coding on GET and HEAD" do
+  before_each
+  error CustomExceptionType do
+    "replacement page"
+  end
+  get "/" do |env|
+    env.response.headers["X-Request-Id"] = "kept"
+    env.response.headers["Content-Encoding"] = "gzip"
+    env.response.content_length = 64
+    env.response.print "\u001f"
+    next CustomExceptionType.new
+  end
+
+  %w[GET HEAD].each do |method|
+    response = call_request_on_app(HTTPRequest.new(method, "/"))
+    assert_eq(500, response.status)
+    assert_eq("replacement page".bytesize.to_s, response.headers["Content-Length"])
+    assert_nil(response.headers["Content-Encoding"]?)
+    assert_eq("kept", response.headers["X-Request-Id"])
+    assert_eq(method == "HEAD" ? "" : "replacement page", response.body)
+  end
+end
+
+test "is replaced by a custom status page" do
+  before_each
+  error 403 do
+    "forbidden page"
+  end
+  get "/" do |env|
+    env.response.print "partial body "
+    env.response.status_code = 403
+    "ignored"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(403, response.status)
+  # Used to be "partial body forbidden page".
+  assert_eq("forbidden page", response.body)
+end
+
+test "is replaced by a custom exception page" do
+  before_each
+  error CustomExceptionType do
+    "exception page"
+  end
+  get "/" do |env|
+    env.response.print "partial body "
+    next CustomExceptionType.new
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(500, response.status)
+  assert_eq("exception page", response.body)
+end
+
+test "is replaced by the built-in 500 page" do
+  before_each
+  Kemal.config.env = "production"
+  get "/" do |env|
+    env.response.print "partial body "
+    raise "boom"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(500, response.status)
+  assert(!response.body.includes?("partial body"))
+  assert_includes(response.body, "Kemal has encountered an error. (500)")
+end
+
+test "is not counted into the Content-Length of a HEAD" do
+  before_each
+  error 403 do
+    "forbidden page"
+  end
+  get "/" do |env|
+    env.response.print "partial body "
+    env.response.status_code = 403
+    "ignored"
+  end
+
+  response = call_request_on_app(HTTPRequest.new("HEAD", "/"))
+  assert_eq(403, response.status)
+  assert_eq("forbidden page".bytesize.to_s, response.headers["Content-Length"])
+end
+
+test "does not reflect the request in the message a 404 handler receives" do
+  before_each
+  # Echoing `ex.message` is the obvious thing to write in an `error 404`
+  # handler, and the response is `text/html`, so the message must not carry
+  # anything the client chose.
+  error 404 do |_env, ex|
+    ex.message.to_s
+  end
+
+  request = HTTPRequest.new("BREW", "/<script>alert(1)</script>")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(404, response.status)
+  assert(!response.body.includes?("<script>"))
+  assert(!response.body.includes?("BREW"))
+  assert_eq("Not Found", response.body)
+end
+
+test "keeps the request reachable from the 404 page" do
+  before_each
+  error 404 do |env, _|
+    env.request.path
+  end
+
+  request = HTTPRequest.new("GET", "/missing")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq("/missing", response.body)
+end
+
+test "renders custom error" do
+  before_each
+  error 403 do
+    "403 error"
+  end
+  get "/" do |env|
+    env.response.status_code = 403
+  end
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(403, response.status)
+  assert_eq("text/html", response.headers["Content-Type"])
+  assert_eq("403 error", response.body)
+end
+
+test "renders custom 500 error" do
+  before_each
+  error 500 do
+    "Something happened"
+  end
+  get "/" do |env|
+    env.response.status_code = 500
+  end
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_eq("text/html", response.headers["Content-Type"])
+  assert_eq("Something happened", response.body)
+end
+
+test "renders custom error for a crystal exception" do
+  before_each
+  error Panicked do
+    "A RuntimeError has occurred"
+  end
+
+  get "/" do
+    raise "x"
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_eq("text/html", response.headers["Content-Type"])
+  assert_eq("A RuntimeError has occurred", response.body)
+end
+
+test "renders custom error for a custom exception" do
+  before_each
+  error CustomExceptionType do
+    "A custom exception of CustomExceptionType has occurred"
+  end
+
+  get "/" do
+    next CustomExceptionType.new
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_eq("text/html", response.headers["Content-Type"])
+  assert_eq("A custom exception of CustomExceptionType has occurred", response.body)
+end
+
+test "renders custom error for a custom exception with a specific HTTP status code" do
+  before_each
+  error CustomExceptionType do |env|
+    env.response.status_code = 503
+    "A custom exception of CustomExceptionType has occurred"
+  end
+
+  get "/" do
+    next CustomExceptionType.new
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(503, response.status)
+  assert_eq("text/html", response.headers["Content-Type"])
+  assert_eq("A custom exception of CustomExceptionType has occurred", response.body)
+end
+
+test "renders custom error for a child of a custom exception" do
+  before_each
+  error CustomExceptionType do |_, error|
+    "A custom exception of #{error.message} has occurred"
+  end
+
+  get "/" do
+    next ChildCustomExceptionType.new
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_eq("text/html", response.headers["Content-Type"])
+  assert_eq("A custom exception of child has occurred", response.body)
+end
+
+test "overrides the content type for filters" do
+  before_each
+  before_get do |env|
+    env.response.content_type = "application/json"
+  end
+  error 500 do |_, err|
+    err.message
+  end
+  get "/" do |env|
+    env.response.status_code = 500
+  end
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_eq("text/html", response.headers["Content-Type"])
+  assert_eq("Rendered error with 500", response.body)
+end
+
+test "keeps the specified error Content-Type" do
+  before_each
+  error 500 do
+    "Something happened"
+  end
+  get "/" do |env|
+    env.response.content_type = "application/json"
+    env.response.status_code = 500
+  end
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_eq("application/json", response.headers["Content-Type"])
+  assert_eq("Something happened", response.body)
+end
+
+test "renders custom error with env and error" do
+  before_each
+  error 500 do |_, err|
+    err.message
+  end
+  get "/" do |env|
+    env.response.content_type = "application/json"
+    env.response.status_code = 500
+  end
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_eq("application/json", response.headers["Content-Type"])
+  assert_eq("Rendered error with 500", response.body)
+end
+
+test "does not do anything on a closed io" do
+  before_each
+  get "/" do |env|
+    halt env, status_code: 404
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  client_response = call_request_on_app(request)
+  assert_eq(404, client_response.status)
+end
+
+test "renders payload too large with 413 from the exception" do
+  before_each
+  error 413 do
+    "payload too large"
+  end
+
+  get "/" do
+    next PayloadTooLarge.new
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(413, response.status)
+  assert_eq("text/html", response.headers["Content-Type"])
+  assert_eq("payload too large", response.body)
+end
+
+test "renders payload too large with 413 without a custom handler" do
+  before_each
+  get "/" do
+    next PayloadTooLarge.new
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(413, response.status)
+  assert_eq("text/plain", response.headers["Content-Type"])
+  assert_eq("Payload Too Large", response.body)
+end
+
+test "sends the default error body as text/plain through the full handler chain" do
+  before_each
+  # `Kemal::InitHandler` presets `text/html`; the bare status reason is not HTML.
+  get "/" do
+    next PayloadTooLarge.new
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(413, response.status)
+  assert_eq("text/plain", response.headers["Content-Type"])
+  assert_eq("Payload Too Large", response.body)
+end
+
+test "sends the default error body as text/plain when the route had set another type" do
+  before_each
+  get "/" do |env|
+    env.response.content_type = "application/json"
+    next PayloadTooLarge.new
+  end
+
+  response = call_request_on_app(HTTPRequest.new("GET", "/"))
+  assert_eq(413, response.status)
+  assert_eq("text/plain", response.headers["Content-Type"])
+  assert_eq("Payload Too Large", response.body)
+end
+
+test "renders 400 for a malformed JSON body" do
+  before_each
+  post "/j" do |env|
+    json = env.params.json
+    next json if json.is_a?(Error)
+    "ok"
+  end
+
+  headers = HTTPHeaders.of({"Content-Type" => "application/json"})
+  request = HTTPRequest.new("POST", "/j", headers, body: "{ not valid json")
+  response = call_request_on_app(request)
+  assert_eq(400, response.status)
+  assert_eq("Bad Request", response.body)
+end
+
+test "renders 400 for a malformed multipart body" do
+  before_each
+  post "/m" do |env|
+    files = env.params.files
+    next files if files.is_a?(Error)
+    "ok"
+  end
+
+  headers = HTTPHeaders.of({"Content-Type" => "multipart/form-data; boundary=AaB03x"})
+  request = HTTPRequest.new("POST", "/m", headers, body: "not a real multipart payload")
+  response = call_request_on_app(request)
+  assert_eq(400, response.status)
+end
+
+test "renders 400 for a multipart body without a boundary" do
+  before_each
+  post "/m2" do |env|
+    files = env.params.files
+    next files if files.is_a?(Error)
+    "ok"
+  end
+
+  headers = HTTPHeaders.of({"Content-Type" => "multipart/form-data"})
+  request = HTTPRequest.new("POST", "/m2", headers, body: "whatever")
+  response = call_request_on_app(request)
+  assert_eq(400, response.status)
+end
+
+test "uses a custom 400 handler for malformed bodies" do
+  before_each
+  error 400 do
+    "custom bad request"
+  end
+  post "/j" do |env|
+    json = env.params.json
+    next json if json.is_a?(Error)
+    "ok"
+  end
+
+  headers = HTTPHeaders.of({"Content-Type" => "application/json"})
+  request = HTTPRequest.new("POST", "/j", headers, body: "{ nope")
+  response = call_request_on_app(request)
+  assert_eq(400, response.status)
+  assert_eq("custom bad request", response.body)
+end
+
+test "does not reclassify a parse error raised inside handler code as 400" do
+  before_each
+  # A JSON::ParseException from handler code (e.g. parsing an upstream API
+  # response) is a server error and must stay a 500, not be turned into a 400.
+  get "/" do
+    JSON.parse("{ not json")
+    "ok"
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+end
+
+test "escapes the exception message on the development error page" do
+  before_each
+  get "/user-lookup" do |env|
+    raise "User '#{env.params.query["name"]}' not found"
+  end
+
+  request = HTTPRequest.new("GET", "/user-lookup?name=%3C/title%3E%3Cscript%3Ealert(1)%3C/script%3E")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert(!response.body.includes?("<script>alert(1)</script>"))
+  assert_includes(response.body, "&lt;script&gt;alert(1)&lt;/script&gt;")
+end
+
+test "escapes the request path on the development error page" do
+  before_each
+  get "/u/*path" do
+    raise "boom"
+  end
+
+  request = HTTPRequest.new("GET", "/u/<img/src=x/onerror=alert(1)>")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert(!response.body.includes?("<img/src=x/onerror=alert(1)>"))
+  assert_includes(response.body, "&lt;img/src=x/onerror=alert(1)&gt;")
+end
+
+test "leaves ordinary exception messages readable on the development error page" do
+  before_each
+  get "/" do
+    raise %(User 'bob' not found in "users" & sessions)
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_includes(response.body, "&amp; sessions</h2>")
+end
+
+test "sends a restrictive Content-Security-Policy with the development error page" do
+  before_each
+  get "/" do
+    raise "boom"
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_eq("default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'", response.headers["Content-Security-Policy"])
+  assert_eq("nosniff", response.headers["X-Content-Type-Options"])
+end
+
+test "doesn't reflect the request on the production error page" do
+  before_each
+  Kemal.config.env = "production"
+  get "/u/*path" do |env|
+    raise "User '#{env.params.query["name"]}' not found"
+  end
+
+  request = HTTPRequest.new("GET", "/u/<script>?name=<script>")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert(!response.body.includes?("<script>"))
+  assert_includes(response.body, "Kemal has encountered an error. (500)")
+end
+
+test "serves the production error page in every environment but development" do
+  before_each
+  # `staging` is internet-facing in most deployments and `prod` is a typo of the one
+  # value that used to be safe. Neither may get the message or the backtrace.
+  get "/" do
+    raise "secret db password is hunter2"
+  end
+
+  {"staging", "prod", "Production", "test"}.each do |env_name|
+    Kemal.config.env = env_name
+
+    request = HTTPRequest.new("GET", "/")
+    context = HTTPContext.new(request)
+    ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+    ExceptionHandler::INSTANCE.call(context)
+    response = wire(context)
+    assert_eq(500, response.status)
+    assert(!response.body.includes?("hunter2"))
+    assert(!response.body.includes?("exception_handler_test.iyi"))
+    assert_includes(response.body, "Kemal has encountered an error. (500)")
+  end
+end
+
+test "shows the development error page where show_exceptions asks for it" do
+  before_each
+  Kemal.config.env = "staging"
+  Kemal.config.show_exceptions = true
+  get "/" do
+    raise "secret db password is hunter2"
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert_includes(response.body, "hunter2")
+end
+
+test "hides the development error page where show_exceptions refuses it" do
+  before_each
+  Kemal.config.env = "development"
+  Kemal.config.show_exceptions = false
+  get "/" do
+    raise "secret db password is hunter2"
+  end
+
+  request = HTTPRequest.new("GET", "/")
+  context = HTTPContext.new(request)
+  ExceptionHandler::INSTANCE.next = RouteHandler::INSTANCE
+  ExceptionHandler::INSTANCE.call(context)
+  response = wire(context)
+  assert_eq(500, response.status)
+  assert(!response.body.includes?("hunter2"))
+  assert_includes(response.body, "Kemal has encountered an error. (500)")
+end
+
