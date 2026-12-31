@@ -1,6 +1,6 @@
 """Kabın içinde tek projeyi ölçer: `proje.py AD [KURAL]`. Her adımdan sonra o ana kadarki
 sonucu bir satır JSON yazar; süre dolarsa son satır geçerlidir. Ağ yoktur."""
-import glob, json, os, re, shutil, statistics, subprocess, sys, time, urllib.request
+import glob, json, os, re, shutil, statistics, subprocess, sys, threading, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, "/arac/bench/kemal-test")
@@ -9,7 +9,11 @@ import kos
 NAME, RULES = sys.argv[1], sys.argv[2:3]
 SRC, OUT, TESTS, TOOL = f"/w/{NAME}", "/w/cikti", "/w/testler", "/w/crystaltoiyi"
 START = time.time()
-said = {"name": NAME, "status": "failed", "errors": []}
+said = {"name": NAME, "status": "failed", "errors": [], "steps": {}}
+
+
+def step(name, since):
+    said["steps"][name] = round(time.time() - since, 1)
 
 
 def tell(**more):
@@ -38,11 +42,15 @@ def convert():
     ok, modules = map(int, re.search(r"derlenen: (\d+) / (\d+)", text).groups())
     manual, blockers, files = map(int, re.search(r"elle: (\d+), engel: (\d+), iyi olmayan dosya: (\d+)", text).groups())
     left = open(f"{OUT}/KALAN.md", encoding="utf8").read()
-    errors = [[m[1], m[2][:300]] for m in re.finditer(r"^### (\S+)\n\n```text\n.*?^\s*Error: (.*?)$", left, flags=re.M | re.S)]
-    code, text = run(TOOL, "spec", f"{SRC}/spec", "--out", TESTS, "--in", OUT, *rules)
+    texts = {m[1]: m[2].strip() for m in re.finditer(r"^### (\S+)\n\n```text\n(.*?)\n```$", left, flags=re.M | re.S)}
+    first = {k: re.search(r"Error: (.*)", t) for k, t in texts.items()}
+    errors = [[k, (m[1] if m else texts[k][:300])[:300]] for k, m in first.items()]
+    listed = [{"name": m, "error": texts.get(m, "")[:2500]} for m in sorted({*written(), *texts})]
+    by_hand = [[r["file"], r["line"], r["id"], r["kind"], r["code"][:200]] for r in json.load(open(f"{OUT}/kalan.json", encoding="utf8")) if r["kind"] != "auto"]
+    code, text = (0, "") if NAME == "hiz" else run(TOOL, "spec", f"{SRC}/spec", "--out", TESTS, "--in", OUT, *rules)
     if code:
         errors.append(["spec", text.strip()[-300:]])
-    tell(status="converted", annotated=not more, modules=modules, compiled=ok, manual=manual, blockers=blockers, files_left=files, errors=errors)
+    tell(status="converted", annotated=not more, modules=modules, compiled=ok, manual=manual, blockers=blockers, files_left=files, errors=errors, listed=listed, by_hand=by_hand[:400])
     return True
 
 
@@ -70,85 +78,174 @@ def smoke():
     tell(smoke=code == 0 and "ayakta" in text, smoke_said="" if code == 0 else (why[1] if why else text.strip()[-200:])[:300])
 
 
+def by_file(rows):
+    """Dosya dosya sonuç; derlenmeyen her testin nedeni `kos`un günlüğünden gelir."""
+    made = []
+    for name, total, passed, failed in rows:
+        log = open(f"{OUT}/olcum/{name}.log", encoding="utf8").read()
+        dropped = re.findall(r"^DERLENMEDI (.*?) :: (.*)$", log, flags=re.M)
+        rest = re.sub(r"^DERLENMEDI .*\n", "", log, flags=re.M).strip()
+        made.append({"name": name, "tests": total, "passed": passed, "failed": failed, "dropped": [[a[:120], b[:250]] for a, b in dropped[:150]],
+                     "said": rest[:3000] if passed < total and (failed or not dropped) else ""})
+    return made
+
+
 def tests():
     if NAME == "kemal":
+        since = time.time()
         text = run(sys.executable, "/arac/bench/kemal-test/kos.py", SRC, OUT, TESTS, "duman", "canli", timeout=200)[1]
-        own = re.findall(r"^\w+: (\d+) test, (\d+) geçti", text, flags=re.M)
-        live = len(own) == 2 and all(a == b for a, b in own)
-        tell(smoke=said["smoke"] and live, smoke_said=said["smoke_said"] or ("" if live else text.strip()[-300:]))
+        own = re.findall(r"^(\w+): (\d+) test, (\d+) geçti, (\d+) kaldı", text, flags=re.M)
+        live = len(own) == 2 and all(r[1] == r[2] for r in own)
+        step("smoke", since)
+        tell(smoke=said["smoke"] and live, smoke_said=said["smoke_said"] or ("" if live else text.strip()[-1500:]))
+        since = time.time()
         text = run(sys.executable, "/arac/bench/kemal-test/kos.py", SRC, OUT, TESTS, timeout=900)[1]
-        found = re.search(r"TOPLAM (\d+) test: (\d+) geçti, (\d+) kaldı", text)
-        if found:
-            tell(status="measured", tests=int(found[1]), passed=int(found[2]), failed=int(found[3]))
-        return
-    os.makedirs(OUT + "/olcum", exist_ok=True)
-    names = []
-    for path in sorted(glob.glob(TESTS + "/*_test.iyi")):
-        shutil.copy(path, OUT)
-        names.append(os.path.basename(path)[:-9])
-    # Testlerin okuduğu dosyalar.
-    shutil.copytree(f"{SRC}/spec", f"{OUT}/spec", dirs_exist_ok=True)
-    real, sys.stdout = sys.stdout, sys.stderr
-    try:
-        with ThreadPoolExecutor(4) as pool:
-            rows = list(pool.map(lambda n: kos.measure(OUT, n), names))
-    finally:
-        sys.stdout = real
-    total, passed, failed = (sum(c) for c in zip(*rows)) if rows else (0, 0, 0)
-    tell(status="measured", tests=total, passed=passed, failed=failed)
+        rows = [(n, int(t), int(p), int(f)) for n, t, p, f in re.findall(r"^(\S+): (\d+) test, (\d+) geçti, (\d+) kaldı", text, flags=re.M)]
+        whole = "TOPLAM" in text
+    else:
+        since = time.time()
+        os.makedirs(OUT + "/olcum", exist_ok=True)
+        names = []
+        for path in sorted(glob.glob(TESTS + "/*_test.iyi")):
+            shutil.copy(path, OUT)
+            names.append(os.path.basename(path)[:-9])
+        # Testlerin okuduğu dosyalar.
+        shutil.copytree(f"{SRC}/spec", f"{OUT}/spec", dirs_exist_ok=True)
+        real, sys.stdout = sys.stdout, sys.stderr
+        try:
+            with ThreadPoolExecutor(4) as pool:
+                rows = [(n, *r) for n, r in zip(names, pool.map(lambda n: kos.measure(OUT, n), names))]
+        finally:
+            sys.stdout = real
+        whole = True
+    step("tests", since)
+    if whole:
+        tell(status="measured", tests=sum(r[1] for r in rows), passed=sum(r[2] for r in rows), failed=sum(r[3] for r in rows), files=by_file(rows))
 
 
 def cpu(pid):
     return sum(map(int, open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
 
 
+def spread(values):
+    return {"median": round(statistics.median(values), 2), "min": round(min(values), 2), "max": round(max(values), 2), "all": [round(v, 2) for v in values]}
+
+
+def built(kind, source, target, cwd):
+    """(derleme bilgisi, hata)"""
+    since = time.time()
+    code, text = run(kind, "build", "--release", "-o", target, source, cwd=cwd, timeout=400)
+    if code:
+        return None, f"{kind} {source}: {text.strip()[-600:]}"
+    return {"build_s": round(time.time() - since, 1), "bytes": os.path.getsize(target)}, ""
+
+
+ROUTES = (("/", "Merhaba"), ("/users/7", "user 7"), ("/json", '{"name":"iyi","ok":true,"sayi":42}'))
+
+
 def bench(seconds=2, rounds=5):
-    """Kemal ve çevrilmişi dönüşümlü: sunucunun istek başına harcadığı işlemci süresi, µs.
-    İstek/sn dolu makinede yanıltır, bu yanıltmaz."""
-    shutil.copy("/arac/bench/kemal-cr/app.cr", SRC + "/tur_app.cr")
-    kos.write(SRC + "/tur_app.cr", open(SRC + "/tur_app.cr").read().replace('require "kemal"', 'require "./src/kemal"'))
+    """Kemal ve çevrilmişi dönüşümlü. Asıl sayı istek başına işlemci süresidir (µs):
+    istek/sn dolu makinede yanıltır, o yanıltmaz."""
+    app = open("/arac/bench/kemal-cr/app.cr").read()
+    kos.write(SRC + "/tur_app.cr", app.replace('require "kemal"', 'require "./src/kemal"'))
     shutil.copy("/arac/tur/kemal-app.iyi", OUT + "/tur_app.iyi")
-    builds = [("crystal", "build", "--release", "-o", "/w/app-crystal", "tur_app.cr"), ("iyi", "build", "--release", "-o", "/w/app-iyi", "tur_app.iyi")]
-    for args, where in zip(builds, (SRC, OUT)):
-        code, text = run(*args, cwd=where, timeout=400)
-        if code:
-            return tell(bench_said=f"{args[0]}: {text.strip()[-400:]}")
-    took = {}
+    apps = {}
+    for kind, source, where in (("crystal", "tur_app.cr", SRC), ("iyi", "tur_app.iyi", OUT)):
+        apps[kind], problem = built(kind, source, f"/w/app-{kind}", where)
+        if problem:
+            return tell(bench_said=problem)
+    took, rate = {}, {}
     for _ in range(rounds):
-        for app, port in (("crystal", 4001), ("iyi", 4002)):
-            server = subprocess.Popen([f"/w/app-{app}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for kind, port in (("crystal", 4001), ("iyi", 4002)):
+            server = subprocess.Popen([f"/w/app-{kind}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 time.sleep(0.7)
-                for route, want in (("/", "Merhaba"), ("/users/7", "user 7"), ("/json", '{"name":"iyi","ok":true,"sayi":42}')):
+                for route, want in ROUTES:
                     url = f"http://127.0.0.1:{port}{route}"
                     got = urllib.request.urlopen(url, timeout=3).read().decode()
                     if got != want:
-                        return tell(bench_said=f"{app} {route}: {got[:100]!r}")
+                        return tell(bench_said=f"{kind} {route}: {got[:100]!r}")
                     before = cpu(server.pid)
                     text = run("wrk", "-t2", "-c64", f"-d{seconds}s", url)[1]
                     spent = cpu(server.pid) - before
                     if "Non-2xx" in text:
-                        return tell(bench_said=f"{app} {route}: Non-2xx")
-                    took.setdefault(f"{app} {route}", []).append(spent * 10000 / int(re.search(r"(\d+) requests in", text)[1]))
+                        return tell(bench_said=f"{kind} {route}: Non-2xx")
+                    took.setdefault((route, kind), []).append(spent * 10000 / int(re.search(r"(\d+) requests in", text)[1]))
+                    rate.setdefault((route, kind), []).append(float(re.search(r"Requests/sec:\s*([\d.]+)", text)[1]))
+                peak = int(re.search(r"VmHWM:\s*(\d+)", open(f"/proc/{server.pid}/status").read())[1])
+                apps[kind]["peak_kb"] = max(peak, apps[kind].get("peak_kb", 0))
             except (OSError, TypeError) as e:
-                return tell(bench_said=f"{app}: {e}")
+                return tell(bench_said=f"{kind}: {e}")
             finally:
                 server.kill()
                 server.wait()
-    tell(bench={k: round(statistics.median(v), 1) for k, v in took.items()})
+    routes = [{"route": r, **{k: {"us": spread(took[r, k]), "rps": spread(rate[r, k])} for k in apps}} for r, _ in ROUTES]
+    tell(bench={"routes": routes, "apps": apps, "rounds": rounds, "seconds": seconds})
+
+
+def programs(rounds=5):
+    """`tur/hiz`: Crystal'de yazılı küçük programlar, araçla çevrilmiş hâlleriyle dönüşümlü.
+    Çıktısı farklı olanın süresi yazılmaz. Süre ve bellek çekirdeğin sayımıdır (`wait4`)."""
+    made = []
+    for path in sorted(glob.glob(SRC + "/src/*.cr")):
+        name = os.path.basename(path)[:-3]
+        row = {"name": name, "crystal_source": open(path, encoding="utf8").read(), "said": ""}
+        made.append(row)
+        if not os.path.exists(f"{OUT}/{name}.iyi"):
+            row["said"] = "did not convert"
+            continue
+        row["iyi_source"] = open(f"{OUT}/{name}.iyi", encoding="utf8").read()
+        for kind, source, where in (("crystal", f"src/{name}.cr", SRC), ("iyi", f"{name}.iyi", OUT)):
+            row[kind], problem = built(kind, source, f"/w/{name}-{kind}", where)
+            row["said"] = row["said"] or problem
+        if row["said"]:
+            continue
+        spent, peak, outputs = {"crystal": [], "iyi": []}, {"crystal": 0, "iyi": 0}, {}
+        for _ in range(rounds):
+            for kind in spent:
+                with open("/w/cikti.txt", "w+b") as out:
+                    p = subprocess.Popen([f"/w/{name}-{kind}"], stdout=out, stderr=subprocess.STDOUT)
+                    timer = threading.Timer(60, p.kill)
+                    timer.start()
+                    _, status, used = os.wait4(p.pid, 0)
+                    p.returncode = status
+                    timer.cancel()
+                    out.seek(0)
+                    outputs[kind] = f"{out.read(500).decode('utf8', 'replace').strip()} (exit {status})"
+                spent[kind].append(used.ru_utime + used.ru_stime)
+                peak[kind] = max(peak[kind], used.ru_maxrss)
+            if outputs["crystal"] != outputs["iyi"]:
+                row["said"] = f"different output: Crystal {outputs['crystal']!r}, iyi {outputs['iyi']!r}"
+                break
+        else:
+            row["output"] = outputs["crystal"]
+            for kind in spent:
+                row[kind].update(cpu_s=spread(spent[kind]), peak_kb=peak[kind])
+        tell(programs=made)
+    tell(status="measured", programs=made)
 
 
 def main():
-    shutil.copytree(f"/src/{NAME}", SRC, symlinks=True)
+    shutil.copytree("/arac/tur/hiz" if NAME == "hiz" else f"/src/{NAME}", SRC, symlinks=True)
     shutil.copytree("/arac", "/w/arac", ignore=shutil.ignore_patterns(".git", "bench", "ornek"))
+    since = time.time()
     code, text = run("iyi", "build", "-o", TOOL, "main.iyi", cwd="/w/arac")
+    step("tool", since)
     if code:
         return tell(errors=[["tool", text.strip()[-400:]]])
-    if convert():
+    since = time.time()
+    ok = convert()
+    step("convert", since)
+    if ok and NAME == "hiz":
+        programs()
+    elif ok:
         smoke()
         tests()
         if NAME == "kemal":
+            since = time.time()
             bench()
+            step("benchmark", since)
+            tell()
 
 
 main()

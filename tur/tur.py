@@ -11,7 +11,7 @@ HOME = os.environ.get("TUR_HOME", "/opt/iyi-tur")
 IMAGE = "iyi-tur:0.22.0"
 LIMITS = ["--rm", "--init", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512",
           "--memory", "5g", "--memory-swap", "5g", "--cpus", "4", "--cpu-shares", "256", "--log-driver", "none"]
-CAP = 2_000_000
+CAP = 20_000_000
 
 
 def git(*args):
@@ -40,16 +40,24 @@ rm -rf $d; git init -q $d; cd $d; git fetch -q --depth 1 https://github.com/$2 $
 shards install --skip-postinstall --skip-executables --without-development >/dev/null; echo $3 > .alindi"""
 
 
+def machine():
+    return next((line.partition(":")[2].strip() for line in open("/proc/cpuinfo") if line.startswith("model name")), "")
+
+
 def measure(name, repo, tag, sha, rules):
-    row = {"name": name, "repo": repo, "tag": tag, "sha": sha, "status": "failed", "errors": []}
+    row = {"name": name, "repo": repo, "tag": tag, "sha": sha}
     got = subprocess.run(["docker", "run", *LIMITS, "-v", f"{HOME}/kaynak:/src", IMAGE, "bash", "-c", FETCH, "al", name, repo, sha],
                          capture_output=True, text=True, timeout=300)
     if got.returncode:
-        return {**row, "errors": [["fetch", (got.stdout + got.stderr).strip()[-300:]]]}
+        return {**row, "status": "failed", "errors": [["fetch", (got.stdout + got.stderr).strip()[-300:]]]}
+    return {**boxed(name, rules, 2400 if name == "kemal" else 900), **row}
+
+
+def boxed(name, rules, seconds):
     box = f"iyi-tur-{name}"
     p = subprocess.Popen(["docker", "run", *LIMITS, "--name", box, "--network", "none", "-v", f"{HOME}/kaynak:/src:ro", "-v", f"{HOME}/arac:/arac:ro",
                           IMAGE, "python3", "/arac/tur/proje.py", name, *rules], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    timer = threading.Timer(2400 if name == "kemal" else 900, lambda: subprocess.run(["docker", "kill", box], capture_output=True))
+    timer = threading.Timer(seconds, lambda: subprocess.run(["docker", "kill", box], capture_output=True))
     timer.start()
     text = p.stdout.read(CAP).decode("utf8", "replace")
     subprocess.run(["docker", "kill", box], capture_output=True)
@@ -61,8 +69,8 @@ def measure(name, repo, tag, sha, rules):
         except ValueError:
             continue
         if isinstance(said, dict):
-            return {**said, **{k: row[k] for k in ("name", "repo", "tag", "sha")}}
-    return {**row, "errors": [["run", "no result"]]}
+            return said
+    return {"status": "failed", "errors": [["run", "no result"]]}
 
 
 def main():
@@ -75,15 +83,18 @@ def main():
     tool, public = fresh_tool()
     path = f"{HOME}/sonuc/{started:%Y%m%d-%H%M}.json"
     first = not os.listdir(HOME + "/sonuc")
-    rows = []
+    rows, speed = [], {}
 
     def save():
         took = round((datetime.datetime.now(datetime.timezone.utc) - started).total_seconds())
-        made = {"at": started.strftime("%Y-%m-%dT%H:%MZ"), "tool": tool, "public": public, "iyi": "0.22.0", "crystal": "1.21.0", "seconds": took, "projects": rows}
+        made = {"at": started.strftime("%Y-%m-%dT%H:%MZ"), "tool": tool, "public": public, "iyi": "0.22.0", "crystal": "1.21.0", "seconds": took, "machine": machine(), "speed": speed, "projects": rows}
         with open(path, "w", encoding="utf8") as f:
             json.dump(made, f, ensure_ascii=False, indent=1)
         sayfa.publish(HOME + "/sonuc", HOME + "/site")
 
+    if not only or "hiz" in only:
+        speed = boxed("hiz", [], 900)
+        print([(r["name"], r["said"], *(r[k].get("cpu_s", {}).get("median") for k in ("crystal", "iyi") if r.get(k))) for r in speed.get("programs", [])], speed["errors"], flush=True)
     for project in projects():
         if only and project[0] not in only:
             continue
@@ -91,7 +102,7 @@ def main():
             rows.append(measure(*project))
         except (OSError, subprocess.SubprocessError) as e:
             rows.append({**dict(zip(("name", "repo", "tag", "sha"), project)), "status": "failed", "errors": [["run", type(e).__name__]]})
-        print({k: v for k, v in rows[-1].items() if k != "sha"}, flush=True)
+        print({k: v for k, v in rows[-1].items() if k in ("name", "status", "compiled", "modules", "passed", "tests", "smoke", "seconds", "bench_said")}, flush=True)
         if first and not only:
             save()
     if only:
