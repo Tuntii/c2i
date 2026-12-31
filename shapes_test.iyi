@@ -24,6 +24,11 @@ test "equality by fields" do
     shapes("class A\n  def_equals_and_hash @a, @b\nend", "1"))
 end
 
+test "delegate and def_hash are written out" do
+  assert_eq("class A\n  private def b(*args, **named)\n    @x.b(*args, **named)\n  end\n\n  private def c?(*args, **named)\n    @x.c?(*args, **named)\n  end\nend", shapes("class A\n  private delegate b, :c?, to: @x\nend", "1"))
+  assert_eq("class A\n  def hash : Int32\n    {raw}.hash\n  end\nend", shapes("class A\n  def_hash raw\nend", "1"))
+end
+
 test "a setter's field is declared" do
   assert_eq("class A\n  @b : Int32? = 1\n\n  def b=(value : Int32?) : Int32?\n    @b = value\n  end\nend", shapes("class A\n  setter b : Int32? = 1\nend", "1"))
 end

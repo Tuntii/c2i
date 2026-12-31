@@ -20,6 +20,8 @@ GUESSES = {
   Regex.new("([(\\s][a-z_][a-z0-9_]*) = (\"[^\"]*\")")               => "\\1 : String = \\2",
 }
 SETTER  = Regex.new("^(\\s*)setter\\s+([a-z_][a-z0-9_]*)\\s*:\\s*(.+?)\\s*$")
+HASHED  = Regex.new("^(\\s*)def_hash\\s+(.+?)\\s*$")
+HANDED  = Regex.new("^(\\s*)(private )?delegate\\s+(.+?),\\s*to:\\s*(.+?)\\s*$")
 EQUAL   = Regex.new("^(\\s*)def_equals_and_hash\\s+(.+?)\\s*$")
 WRITES  = Regex.new("^(\\s*)def\\s+(to_s|inspect)\\(([a-z_]+)\\s*:\\s*IO\\).*$")
 SHARED  = Regex.new("^class_getter[ (]([a-z_][a-z0-9_]*)\\)?\\s*(?::\\s*[^{]+)?\\{\\s*(([A-Z][A-Za-z0-9_:]*)\\.new.*?)\\s*\\}\\s*$")
@@ -87,6 +89,19 @@ pub def shapes(text : String, version : String) : String
       same = fields.map { |field| "#{field} == other.#{field}" }.join(" && ")
       body << "#{pad}def ==(other : self) : Bool" << "#{pad}  #{same}" << "#{pad}end" << ""
       body << "#{pad}def hash : Int32" << "#{pad}  {#{fields.join(", ")}}.hash" << "#{pad}end"
+      next
+    end
+    if (hashed = HASHED.match(code)) && !open.empty?
+      body << "#{hashed[1]}def hash : Int32" << "#{hashed[1]}  {#{hashed[2]}}.hash" << "#{hashed[1]}end"
+      next
+    end
+    # shortcut: blok alan metodu iletmez, bir proje isterse `&block` eklenir.
+    if (handed = HANDED.match(code)) && !open.empty?
+      handed[3].split(",").map(&.strip.lchop(':')).each_with_index do |name, at|
+        given = name.ends_with?("=") ? "(value)" : "(*args, **named)"
+        body << "" if at > 0
+        body << "#{handed[1]}#{handed[2]?}def #{name}#{given}" << "#{handed[1]}  #{handed[4]}.#{name}#{given}" << "#{handed[1]}end"
+      end
       next
     end
     if (writes = WRITES.match(code)) && !open.empty?
