@@ -1,5 +1,4 @@
 # ad depo etiket commit [kural dosyası]. Commit sabittir: sayı değişirse sebebi araçtır, proje değil.
-kemal kemalcr/kemal v1.15.0 6ee3783c3bb3e2b08435615d34a916e90ea1d88c ornek/kemal.toml
 radix luislavena/radix v0.4.1 e2e402fcaf2d06f124c9bd2801dfb169293ecb71
 backtracer sija/backtracer.cr v1.2.4 98ca3ff7c5431bdd067cbbfcbd287462788fda98
 exception_page crystal-loot/exception_page v0.5.0 c8c83bc2d3a39709f58e51919d882e718a8ce8b6
@@ -10,3 +9,4 @@ habitat luckyframework/habitat v0.4.9 4ed6697add28eff7ffab17e7cc268c4065cf8807
 faker askn/faker v0.9.0 458aed064ea36cd98024a8922dfc85a6b40151cd
 color crystal-term/color v1.0.0 eae7395c04c5bdddace30c59e189362ebdc0df09
 slang jeromegn/slang v1.7.3 901df64c9a1c1df91d3acd00762509c9b6d3cfd8
+kemal kemalcr/kemal v1.15.0 6ee3783c3bb3e2b08435615d34a916e90ea1d88c ornek/kemal.toml

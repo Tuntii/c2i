@@ -73,7 +73,17 @@ def main():
         raise SystemExit("önceki tur sürüyor")
     only, started = sys.argv[1:], datetime.datetime.now(datetime.timezone.utc)
     tool, public = fresh_tool()
+    path = f"{HOME}/sonuc/{started:%Y%m%d-%H%M}.json"
+    first = not os.listdir(HOME + "/sonuc")
     rows = []
+
+    def save():
+        took = round((datetime.datetime.now(datetime.timezone.utc) - started).total_seconds())
+        made = {"at": started.strftime("%Y-%m-%dT%H:%MZ"), "tool": tool, "public": public, "iyi": "0.22.0", "crystal": "1.21.0", "seconds": took, "projects": rows}
+        with open(path, "w", encoding="utf8") as f:
+            json.dump(made, f, ensure_ascii=False, indent=1)
+        sayfa.publish(HOME + "/sonuc", HOME + "/site")
+
     for project in projects():
         if only and project[0] not in only:
             continue
@@ -82,13 +92,11 @@ def main():
         except (OSError, subprocess.SubprocessError) as e:
             rows.append({**dict(zip(("name", "repo", "tag", "sha"), project)), "status": "failed", "errors": [["run", type(e).__name__]]})
         print({k: v for k, v in rows[-1].items() if k != "sha"}, flush=True)
+        if first and not only:
+            save()
     if only:
         return
-    took = round((datetime.datetime.now(datetime.timezone.utc) - started).total_seconds())
-    made = {"at": started.strftime("%Y-%m-%dT%H:%MZ"), "tool": tool, "public": public, "iyi": "0.22.0", "crystal": "1.21.0", "seconds": took, "projects": rows}
-    with open(f"{HOME}/sonuc/{started:%Y%m%d-%H%M}.json", "w", encoding="utf8") as f:
-        json.dump(made, f, ensure_ascii=False, indent=1)
-    sayfa.publish(HOME + "/sonuc", HOME + "/site")
+    save()
 
 
 main()

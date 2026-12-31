@@ -46,11 +46,19 @@ def convert():
     return True
 
 
+def written():
+    """Projenin ve paketlerinin modülleri. `glob` olmaz: `lib/`deki bağlar kendine döner."""
+    for folder, inner, files in os.walk(OUT):
+        inner[:] = [i for i in inner if i not in ("lib", "compat", ".paket", "spec", "olcum")]
+        for f in files:
+            if f.endswith(".iyi") and not f.endswith("_test.iyi"):
+                yield os.path.relpath(f"{folder}/{f}", OUT)
+
+
 def smoke():
     """Derlenen bütün modüller tek programda bağlanıp açılıyor mu."""
     bad = {e[0] for e in said["errors"]}
-    names = [os.path.relpath(p, OUT) for p in sorted(glob.glob(OUT + "/**/*.iyi", recursive=True))]
-    names = [n for n in names if n not in bad and not n.startswith("compat/") and not n.endswith("_test.iyi")]
+    names = sorted(n for n in written() if n not in bad)
     if not names:
         return tell(smoke=False, smoke_said="no module compiles")
     kos.write(OUT + "/tur_duman.iyi", "module tur_duman\n\n" + "".join(f"import {n[:-4]}\n" for n in names) + '\nputs "ayakta"\n')
