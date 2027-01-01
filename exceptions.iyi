@@ -181,6 +181,8 @@ def capturing(lines : Array(String), codes : Array(String), at : Int32) : Array(
   body = codes[top...bottom]
   if typed_head
     # Blok zaten tipli: yalnız adı ve çağrıları değişir.
+    # Değişecek `yield` yoksa nil: yoksa çağıran aynı yeri sonsuza dek dener.
+    return nil unless body[1..-1].any? { |code| PASSED === code }
     return nil if body[1..-1].any? { |code| PASSED === code && !(BARE === code) && !(FULL === code) }
     name = typed_head[2].empty? ? "block" : typed_head[2]
     made = lines.dup

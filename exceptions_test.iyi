@@ -102,3 +102,8 @@ test "a typed block is kept as it is and called" do
   assert_includes(text, "def go(&block : Tx -> T) : T? forall T")
   assert_includes(text, "res = block.call(tx)")
 end
+
+test "a typed block already called, and a body that cannot move, ends" do
+  given = "def go(x, & : Tx -> T) : T forall T\n  3.times do\n    begin\n      super\n    rescue e\n      drop e\n    end\n  end\nend"
+  assert_eq(given, made(given))
+end
