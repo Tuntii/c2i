@@ -79,3 +79,15 @@ test "a constant one module declares is imported, an unknown one is not" do
   assert_eq("app: y = Color.new", first("app", "undefined constant Term::Colors::Color", 5, 5))
   assert_eq("yok", first("app", "undefined constant Nowhere", 5, 5))
 end
+
+test "the last return of a captured block is a next, and its yield a call" do
+  text = "private abstract def build : Statement\n\nprivate def go(&)\n  @db.retry do\n    return yield build\n  end\nend"
+  made = guesses({"a" => text}, "a", "can't return from captured block, use next", 5, 5)
+  assert_includes(made[0].text, "def go(&block : Statement -> R) forall R\n  @db.retry do\n    next block.call(build)\n  end\nend")
+end
+
+test "a type only its importer has goes from the parameters" do
+  text = "abstract class Rule\n  abstract def match(parser : Parser, node : Node) : Bool\nend"
+  made = guesses({"a" => text, "b" => "import a\nmodule Parser\nend"}, "a", "undefined constant Parser", 2, 29)
+  assert_includes(made[-1].text, "def match(parser, node : Node) : Bool")
+end

@@ -31,8 +31,9 @@ def write(path, text):
 
 def prepared(s):
     """spec_helper'ın dosyaya gömülen kopyası yerine elle yazılanı import eder."""
-    i, j = s.find("include Kemal\n"), s.find("Spec.after_each do")
-    if 0 <= i < j:
+    # Yardımcı, import'lardan hemen sonra başlar.
+    i, j = re.match(r"module .*\n(?:\s*\n|import .*\n|include Kemal\n)*", s).end(), s.find("Spec.after_each do")
+    if i < j:
         s = s[:i] + s[s.index("\nend\n", j) + 5:]
     s = re.sub(r"(?:HTTP::Client::)?Response\.from_io\((.+?), decompress: false\)", r"wire(\1)", s)
     used = sorted(n for n in NAMES if re.search(rf"\b{n}\b", s))

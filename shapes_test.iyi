@@ -66,3 +66,7 @@ end
 test "a not_nil! inside a macro condition keeps its parentheses whole" do
   assert_eq("  @@{{ a.var }}{% if !b %}.not_nil{% end %}", shapes("  (@@{{ a.var }}{% if !b %} || raise \"nil where a value was expected\"){% end %}", "1"))
 end
+
+test "an alias made by a macro is exported" do
+  assert_includes(shapes("{% begin %}\n  alias Any = Union({{T.splat}})\n{% end %}", "1"), "  pub alias Any")
+end

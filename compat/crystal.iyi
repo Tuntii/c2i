@@ -151,6 +151,17 @@ pub class Escapes
     String.new(made)
   end
 
+  # Blok bir baytın olduğu gibi kalıp kalmayacağını söyler.
+  def self.encode(text : String, io : IO, & : UInt8 -> Bool) : Nil
+    text.bytes.each do |byte|
+      if byte < 0x80 && yield byte
+        io << byte.unsafe_chr
+      else
+        io << '%' << byte.to_s(16).upcase.rjust(2, '0')
+      end
+    end
+  end
+
   def self.decode_www_form(text : String, plus_to_space : Bool = true) : String
     decode(text, plus_to_space)
   end
@@ -403,6 +414,15 @@ pub trait CrystalText
     byte_part(from, bytesize)
   end
 
+  # `rindex!`, `index!`
+  def last_at(wanted : Char | String) : Int32
+    rindex(wanted) || raise "nil where a value was expected"
+  end
+
+  def first_at(wanted : Char | String) : Int32
+    index(wanted) || raise "nil where a value was expected"
+  end
+
   def each_line(chomp : Bool, & : String -> _) : Nil
     each_line { |line| yield line }
   end
@@ -587,6 +607,18 @@ pub class CharReader
     read
   end
 
+  def previous_char : Char
+    at = @pos - 1
+    # Devam baytları: 10xxxxxx.
+    while at > 0 && @pos - at < 4 && @string.byte_at(at).to_i & 0xC0 == 0x80
+      at -= 1
+    end
+    back = CharReader.new(@string, at)
+    # Arkadaki bayt bozuksa tek başına bir harftir.
+    @pos = at + back.current_char_width == @pos ? at : @pos - 1
+    read
+  end
+
   def peek_next_char : Char
     CharReader.new(@string, @pos + @current_char_width).current_char
   end
@@ -709,7 +741,7 @@ pub class CrystalIO
 end
 
 # `OptionParser.parse(args) { |parser| ... }`
-pub class Options
+pub class CommandOptions
   def self.parse(args : Array(String) = Program.args, & : OptionParser -> _) : OptionParser
     parser = OptionParser.new
     yield parser

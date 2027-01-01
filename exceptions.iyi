@@ -158,6 +158,7 @@ end
 TAKES = Regex.new("^(\\s*(?:pub |private |protected )*def [^&]*)&([a-z_]*)\\)(\\s*:\\s*[^&]+)?$")
 # Değersiz `yield`; değer vereni `PASSED`.
 BARE   = Regex.new("(^|[^A-Za-z0-9_.:@])yield(?:\\s*$| (?:if|unless)\\b| ?[)}])")
+CALL   = Regex.new("(^|[^A-Za-z0-9_.:@])yield ([a-z_][A-Za-z0-9_]*)\\s*$")
 PASSED = Regex.new("(^|[^A-Za-z0-9_.:@])yield\\b")
 
 # `attempt`in bloğunda `yield` yazılamaz: def bloğu değer olarak alır, `yield` `block.call` olur.
@@ -175,11 +176,25 @@ def capturing(lines : Array(String), codes : Array(String), at : Int32) : Array(
     bottom += 1
   end
   body = codes[top...bottom]
-  return nil unless body.any? { |code| BARE === code } && body.none? { |code| PASSED === code && !(BARE === code) }
+  given = ""
+  unless body.none? { |code| PASSED === code && !(BARE === code) }
+    # `yield build`: verilenin tipi `def build : T`den bilinir.
+    called = body.select { |code| PASSED === code }.map { |code| (found = CALL.match(code)) ? found[2] : "" }.uniq
+    return nil unless called.size == 1 && !called[0].empty?
+    typed = Regex.new("^\\s*(?:pub |private |protected |abstract )*def #{called[0]} : ([A-Z][A-Za-z0-9_:]*)\\s*$")
+    types = codes.compact_map { |code| (found = typed.match(code)) ? found[1] : nil }.uniq
+    return nil unless types.size == 1
+    given = "#{types[0]} "
+  end
+  return nil unless body.any? { |code| PASSED === code }
   name = head[2].empty? ? "block" : head[2]
   made = lines.dup
-  made[top] = "#{lines[top][0, head[1].size]}&#{name} : -> R)#{head[3]?} forall R"
+  made[top] = "#{lines[top][0, head[1].size]}&#{name} : #{given}-> R)#{head[3]?} forall R"
   (top + 1...bottom).each do |row|
+    if !given.empty? && (found = CALL.match(mask(made[row])))
+      from = found.begin + found[1].size
+      made[row] = "#{made[row][0...from]}#{name}.call(#{found[2]})#{made[row][from + 6 + found[2].size..-1]}"
+    end
     while found = BARE.match(mask(made[row]))
       from = found.begin + found[1].size
       made[row] = "#{made[row][0...from]}#{name}.call#{made[row][from + 5..-1]}"

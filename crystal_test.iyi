@@ -5,7 +5,7 @@ import std/slice::{Bytes}
 import std/file::{File}
 import std/io::{Memory}
 import std/regex
-import compat/crystal::{AtomicRef, CharReader, CrystalIO, CustomIO, Escapes, Files, Lock, Options, Timing, nap}
+import compat/crystal::{AtomicRef, CharReader, CrystalIO, CustomIO, Escapes, Files, Lock, CommandOptions, Timing, nap}
 import compat/exceptions::{Exception, ArgumentError, Foreign, KeyError, attempt, raised, throw}
 
 class Counter < CustomIO
@@ -177,7 +177,7 @@ end
 
 test "options are read in a block" do
   seen = ""
-  Options.parse(["-p", "80"]) { |opts| opts.on("-p PORT", "--port PORT", "port") { |value| seen = value } }
+  CommandOptions.parse(["-p", "80"]) { |opts| opts.on("-p PORT", "--port PORT", "port") { |value| seen = value } }
   assert_eq("80", seen)
 end
 
@@ -266,4 +266,20 @@ end
 
 test "a part of a second is a span" do
   assert_eq(0.25.seconds, 250.milliseconds)
+end
+
+test "a reader walks back over whole letters" do
+  reader = CharReader.new("aşb", 3)
+  assert_eq('b', reader.current_char)
+  assert_eq('ş', reader.previous_char)
+  assert_eq('a', reader.previous_char)
+  assert_eq(0, reader.pos)
+end
+
+test "encoding keeps the bytes its block keeps" do
+  io = Memory.new
+  Escapes.encode("a b/ş", io) { |byte| byte == 97_u8 || byte == 47_u8 }
+  assert_eq("a%20%62/%C5%9F", io.to_s)
+  assert_eq(3, "a b c".last_at(' '))
+  assert_eq(1, "a b c".first_at(" "))
 end

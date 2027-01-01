@@ -97,6 +97,8 @@ pub def shapes(text : String, version : String) : String
     # Crystal'in `protected`ı aynı ad alanına açıktır; ad alanı artık birkaç modül.
     line = line.sub("protected ", "") if code.lstrip.starts_with?("protected ")
     line = "pub #{line}" if depth == 0 && (FIXED === code || TYPED === code || code.starts_with?("macro "))
+    # `{% begin %}` içindeki `alias Any = Union({{...}})`.
+    line = line.sub("alias ", "pub alias ") if open.empty? && code.lstrip.starts_with?("alias ") && index > 0 && codes[index - 1].starts_with?("{% begin %}")
     # Modülün kendi def'i Crystal'de her yerden çağrılır; `{% for %}` içindeki de.
     if (head = LEVEL.match(code)) && open.empty? && (depth == 0 || looped?(codes, index, depth))
       line = "#{head[1]}#{line.starts_with?("pub ") ? "" : "pub "}#{guessed(line[depth..-1])}"

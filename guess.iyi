@@ -34,6 +34,7 @@ YIELDS    = Regex.new("^expected block to return String, not ")
 UNREAD    = Regex.new("^can't resolve (?:return )?type ((?:[A-Z][A-Za-z0-9_]*::)+([A-Z][A-Za-z0-9_]*))")
 BASED     = Regex.new("^wrong number of arguments for 'U?Int[0-9]+#to_s' \\(given 2")
 INTO_IO   = Regex.new("([a-z_@][A-Za-z0-9_.]*)\\.to_s\\(([0-9]+), ([a-z_][a-z0-9_]*)\\)")
+LEAVING   = Regex.new("^(\\s*)return (.+)$")
 UNMIXED   = Regex.new("^can't use (?:[A-Za-z0-9_]+::)*([A-Z][A-Za-z0-9_]*) in unions yet")
 OPERAND   = Regex.new("^@?[A-Za-z0-9_.]+")
 
@@ -95,6 +96,15 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
   if (found = UNREAD.match(message)) && declares?(text, found[2])
     short = text.split("\n").map { |one| one.lstrip.starts_with?("#") ? one : one.gsub(Regex.new("(^|[^A-Za-z0-9_:])(?:::)?#{found[1]}\\b"), "\\1#{found[2]}") }.join("\n")
     made << Guess.new(name, short, "`#{found[1]}` kısa adıyla yazıldı")
+  end
+  # Blok artık bir değer: sonundaki `return`, `next` olur.
+  if message.starts_with?("can't return from captured block") && (found = LEAVING.match(row))
+    rest = lines[line..-1].take_while { |one| !one.includes?("def ") }.reject(&.strip.empty?)
+    pad = row.size - row.lstrip.size
+    if rest.size >= 2 && rest[0].strip == "end" && rest[1].strip == "end" && rest[0].size - 3 == pad - 2 && rest[1].size - 3 == pad - 4
+      moved = with_line(text, line, "#{found[1]}next #{found[2]}")
+      made << Guess.new(name, captured(moved, line) || moved, "bloğun sonundaki `return`, `next` oldu")
+    end
   end
   if message.starts_with?("can't use `yield` inside a proc literal or captured block") && (held = captured(text, line))
     made << Guess.new(name, held, "`yield` `block.call` oldu")
@@ -163,6 +173,12 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
         made << Guess.new(name, whole, "`include #{last}` yerine gövdesi yazıldı")
       end
     end
+    # Sahibi bizi import ediyor: tip yalnız def'lerin kısıtıysa kısıt düşer, çağrılan yine denetlenir.
+    worn = Regex.new("([a-z_][A-Za-z0-9_]*) : #{full}([,)])")
+    others = lines.reject { |one| one.lstrip.starts_with?("#") || one.includes?("def ") }
+    if full == last && row.includes?("def ") && others.none? { |one| Regex.new("\\b#{last}\\b") === one }
+      freed = lines.map { |one| one.includes?("def ") ? one.gsub(worn, "\\1\\2") : one }.join("\n")
+    end
     homes = files.keys.select { |other| other != name && declares?(files[other], last) }
     if homes.size == 1
       brought = imported(full == last ? text : text.gsub(Regex.new("(::)?\\b#{Regex.escape(full)}\\b"), last), homes[0], last)
@@ -173,6 +189,7 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
         made << Guess.new(name, full == last ? taken : taken.gsub(Regex.new("(::)?\\b#{Regex.escape(full)}\\b"), last), "`#{last}` `#{homes[0]}`den buraya taşındı", homes[0], given)
       end
     end
+    made << Guess.new(name, freed, "`: #{last}` kısıtı kalktı, sahibi bu modülü import ediyor") if freed && freed != text
   end
   made
 end

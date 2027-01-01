@@ -125,7 +125,7 @@
 "Char::Reader" = "compat/crystal::CharReader"
 "AtomicRef" = "compat/crystal::AtomicRef"
 "CustomIO" = "compat/crystal::CustomIO"
-"Options" = "compat/crystal::Options"
+"CommandOptions" = "compat/crystal::CommandOptions"
 "Files" = "compat/crystal::Files"
 "Escapes" = "compat/crystal::Escapes"
 "FileIO" = "std/file::FileIO"
@@ -444,7 +444,35 @@ id = "option-parser"
 kind = "auto"
 match = '\bOptionParser\.parse\b'
 why = "sınıf metodu yok"
-replace = "Options.parse"
+replace = "CommandOptions.parse"
+
+[[rule]]
+id = "select-timeout"
+kind = "auto"
+match = '^(\s*when timeout\()(.+)(\))\s*$'
+why = "`select`in `timeout`u milisaniye ister"
+replace = "$1($2).total_milliseconds.to_i$3"
+
+[[rule]]
+id = "uri-encode"
+kind = "auto"
+match = '\bURI\.encode(\(.*\) (?:do|\{) ?\|)'
+why = "iyi'ninki blok ve `io` almaz"
+replace = "Escapes.encode$1"
+
+[[rule]]
+id = "last-at"
+kind = "auto"
+match = '\.rindex!\('
+why = "`!` iyi'de adın parçası olamaz"
+replace = ".last_at("
+
+[[rule]]
+id = "first-at"
+kind = "auto"
+match = '\.index!\('
+why = "`!` iyi'de adın parçası olamaz"
+replace = ".first_at("
 
 [[rule]]
 id = "enumerable"

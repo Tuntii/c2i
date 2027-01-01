@@ -64,11 +64,11 @@ arkadaşlarına döner. `--in ÇIKTI` verilirse türleri `convert`in çıktısı
 [ornek/kemal-iyi](ornek/kemal-iyi) Kemal'in çekirdeği, `convert` çıktısından elle bitirildi ve
 Kemal'in kendi testlerinden 343'ünü geçiyor. Neyin farklı, neyin eksik olduğu README'sinde.
 
-Elle bitirilmeyen, doğrudan `convert` çıktısı olan Kemal'in (`4e93873`, 1.15.0'dan dokuz commit sonrası) 19 modülünün 19'u derleniyor ve gerçek istek
-karşılıyor, varsayılan ayarla: statik dosya sunuyor, SSE parça parça akıyor, WebSocket konuşuyor
-([duman.iyi](bench/kemal-test/duman.iyi), [canli.iyi](bench/kemal-test/canli.iyi)). Kemal'in 646 testinden 526'sı geçiyor, 18'i
-kalıyor, 102'si derlenmiyor. Kalanların bir kısmı davranış farkı değil: iyi, içeriği aynı ama türü farklı iki
-Hash'i eşit saymaz.
+Elle bitirilmeyen, doğrudan `convert` çıktısı olan Kemal 1.15.0'ın 19 modülünün 19'u derleniyor, elle bakılacak 18 yer
+kalıyor. Varsayılan ayarla gerçek istek karşılıyor: statik dosya sunuyor, SSE parça parça akıyor, WebSocket konuşuyor
+([duman.iyi](bench/kemal-test/duman.iyi), [canli.iyi](bench/kemal-test/canli.iyi)). Kemal'in 569
+testinden 503'ü geçiyor, 10'u kalıyor, 56'sı derlenmiyor. Bu, 1 Ocak 2027'de bir Windows makinesindeki tek koşu; güncel
+sayı [iyi.tuntii.com](https://iyi.tuntii.com)'da.
 Ölçen: [bench/kemal-test/kos.py](bench/kemal-test/kos.py).
 
 ## Kemal'in shard'ları

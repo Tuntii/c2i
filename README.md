@@ -130,16 +130,15 @@ translate stays as it was, and the line is reported.
 
 ## Results on Kemal
 
-[Kemal](https://github.com/kemalcr/kemal/tree/4e93873) at `4e93873`, nine commits past 1.15.0, and its three shards,
-straight from `convert`:
+[Kemal](https://github.com/kemalcr/kemal/tree/v1.15.0) 1.15.0 and its three shards, straight from `convert`:
 
-- All 19 modules compile. 24 places are left for a person.
+- All 19 modules compile. 18 places are left for a person.
 - The converted Kemal answers real requests with its default settings. It serves static files, streams
   SSE and talks over WebSockets ([duman.iyi](bench/kemal-test/duman.iyi),
   [canli.iyi](bench/kemal-test/canli.iyi)).
-- Of 646 of Kemal's own tests, 526 pass, 18 fail and 102 do not compile. Some of the 18 are not
-  a difference in behaviour: iyi does not call two hashes equal when their contents match but their types
-  differ. [kos.py](bench/kemal-test/kos.py) does the counting, with a spec helper written by hand.
+- Of Kemal's own 569 tests, 503 pass, 10 fail and 56 do not compile. That is one run on a Windows
+  machine on 1 January 2027; the count that keeps moving is on [iyi.tuntii.com](https://iyi.tuntii.com).
+  [kos.py](bench/kemal-test/kos.py) does the counting, with a spec helper written by hand.
 
 | Shard | Modules | Compile | Its own tests |
 | --- | --- | --- | --- |
@@ -165,7 +164,7 @@ Ten more projects are converted and tested every four hours: [iyi.tuntii.com](ht
 
 ## Limits
 
-- Kemal and its shards are the only real project it has been tried on. Expect gaps in the rules on yours.
+- It has been tried on eleven real projects, and most of them still need work by hand. Expect gaps in the rules on yours.
 - The tool's messages, `KALAN.md`, `AJAN.md` and the comments in the source are in Turkish.
 - "It compiles" is not enough. The compiler does not check a generic method nobody calls, so convert the
   specs and run them.
