@@ -3,7 +3,8 @@ module convert_test
 import std/file::{File}
 import mask::{source?}
 import rules::{Rules, DEFAULT}
-import convert::{decided, rewrite, unrolled}
+import packages::{Names}
+import convert::{decided, rewrite, unrolled, widened}
 
 def converted(text : String, extra : String = "") : String
   rules = Rules.new
@@ -134,4 +135,24 @@ test "a library type named from the root is named as imported" do
   made = converted("module a\ndef a : ::Time\nend\ndef b(x : ::Random::PCG32) : ::String\nend")
   assert_includes(made, "def a : Time\n")
   assert_eq(false, made.includes?("PCG32"))
+end
+
+test "a type inside a class is imported by the class" do
+  names = Names.new
+  names.types["DB::Conn::Options"] = "d_b::Conn::Options"
+  made = rewrite("module a_test\n\nx = DB::Conn::Options.new", Rules.new, [names])[0]
+  assert_includes(made, "import d_b::{Conn}\n")
+  assert_includes(made, "\nx = Conn::Options.new")
+end
+
+test "a number a def gives back takes the def's type" do
+  assert_eq("def id : Int64\n  return 1_i64 \nend".gsub(" \n", "\n"), widened("def id : Int64\n  return 1\nend"))
+  assert_eq("def id : Int64\n  x = 1\n  0_i64\nend", widened("def id : Int64\n  x = 1\n  0\nend"))
+  assert_eq("def id : Int32\n  0\nend", widened("def id : Int32\n  0\nend"))
+end
+
+test "Enumerable is the library's, and not a part of a union" do
+  made = converted("module a\n\ndef go(args : Enumerable? = nil, x : Enumerable)\nend")
+  assert_includes(made, "def go(args = nil, x : Enumerable)")
+  assert_includes(made, "import std/enumerable::{Enumerable}")
 end

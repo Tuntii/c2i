@@ -125,6 +125,7 @@
 "Char::Reader" = "compat/crystal::CharReader"
 "AtomicRef" = "compat/crystal::AtomicRef"
 "CustomIO" = "compat/crystal::CustomIO"
+"Enumerable" = "std/enumerable::Enumerable"
 "CommandOptions" = "compat/crystal::CommandOptions"
 "Files" = "compat/crystal::Files"
 "Escapes" = "compat/crystal::Escapes"
@@ -475,6 +476,13 @@ why = "`!` iyi'de adın parçası olamaz"
 replace = ".first_at("
 
 [[rule]]
+id = "enumerable-or-nil"
+kind = "auto"
+match = ' : Enumerable(?:\([^()]*\))?\?( = |,|\))'
+why = "trait birleşimde tip olamaz; kısıt düşer, verileni derleyici yine denetler"
+replace = "$1"
+
+[[rule]]
 id = "enumerable"
 kind = "auto"
 match = '( : )Enumerable\('
@@ -613,3 +621,11 @@ kind = "auto"
 match = '\.split\(//\)'
 why = "iyi'nin `split`i desen almaz"
 replace = ".chars.map(&.to_s)"
+
+# `sleep` kuralından sonra durmalı: o, sayıyı saniye sanır.
+[[rule]]
+id = "fiber-yield"
+kind = "auto"
+match = '\bFiber\.yield\b'
+why = "iyi'de `Fiber` yok; sırayı başka göreve vermek `sleep(0)`"
+replace = "sleep(0)"

@@ -337,7 +337,28 @@ pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Na
     edits += n
     body << line
   end
-  {unrolled(decided(with_imports(body, imports))), edits}
+  {widened(unrolled(decided(with_imports(body, imports)))), edits}
+end
+
+SIZED  = Regex.new("^(\\s*)(?:[a-z]+ )*def .* : (Int64|UInt64|Int16|UInt16|Int8|UInt8|UInt32|Float64)\\s*$")
+NUMBER = Regex.new("^(\\s*)(return )?(-?[0-9][0-9_]*)$")
+
+# `def id : Int64` ve sonunda `0`: Crystal sayıyı dönüş tipine kendisi çevirir.
+pub def widened(text : String) : String
+  lines = text.split("\n")
+  lines.each_with_index do |line, top|
+    next unless head = SIZED.match(line)
+    suffix = head[2].sub("UInt", "u").sub("Int", "i").sub("Float", "f")
+    at = top + 1
+    while at < lines.size && lines[at] != "#{head[1]}end"
+      last = lines[at + 1]? == "#{head[1]}end"
+      if (found = NUMBER.match(lines[at])) && (found[2]? || (last && found[1].size == head[1].size + 2))
+        lines[at] = "#{lines[at]}_#{suffix}"
+      end
+      at += 1
+    end
+  end
+  lines.join("\n")
 end
 
 # `getter? x : Bool = false`: iyi'de `?` okuyucusu elle yazılır.
@@ -453,12 +474,14 @@ def types(line : String, all : Hash(String, String), imports : Hash(String, Arra
     target = ours ? nil : all[known]?
     break if at >= line.bytesize && !target
     next unless target
-    from, _, name = target.rpartition("::")
+    from, _, name = target.partition("::")
     names = imports[from]? || [] of String
-    if own.has_key?(name)
+    # `Connection::Options` dışındaki sınıfla gelir.
+    outer = name.partition("::")[0]
+    if own.has_key?(outer)
       name = "#{qualified(from)}::#{name}"
-    elsif !names.includes?(name)
-      names << name
+    elsif !names.includes?(outer)
+      names << outer
     end
     imports[from] = names
     if name != known
@@ -479,7 +502,7 @@ def absolute(line : String, all : Hash(String, String), imports : Hash(String, A
   count = 0
   while found = ABSOLUTE.match(mask(line))
     return {line, count} unless target = all[found[2]]?
-    from, _, name = target.rpartition("::")
+    from, _, name = target.partition("::")
     line = line[0...found.begin(1)] + "#{qualified(from)}::#{name}" + line[found.end(1)..-1]
     imports[from] = imports[from]? || [] of String
     count += 1

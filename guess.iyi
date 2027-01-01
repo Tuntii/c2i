@@ -243,11 +243,12 @@ def with_header(text : String, row : String) : String
   (lines[0..head] + ["", row] + lines[head + 1..-1]).join("\n")
 end
 
+INCLUDED = Regex.new("^\\s*include [A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*$")
 ASKED = Regex.new(" : NoReturn # c2i$")
 
 # Karıştırılan modülün gövdesi: ya dosyanın kendisidir ya da içindeki `module Ad`.
 # `macro included` açılır, `abstract def` sınıfın kendi def'idir, düşer.
-def mixed(path : String, source : String, name : String, own : Bool) : String?
+pub def mixed(path : String, source : String, name : String, own : Bool) : String?
   lines = source.split("\n")
   if at = lines.index { |line| line == "module #{name}" || line == "pub module #{name}" }
     stop = at + 1
@@ -275,6 +276,30 @@ def mixed(path : String, source : String, name : String, own : Bool) : String?
     end
   end
   made.join("\n").strip
+end
+
+# Testin `include DB::Disposable`ı: karışım modülü dışa açılamaz, gövdesi yazılır.
+# *files*: çıktının modülleri, yol -> metin.
+pub def unfolded(text : String, files : Hash(String, String)) : String
+  # Açılan gövde de başka karışım isteyebilir.
+  seen = [] of String
+  while line = text.split("\n").find { |one| INCLUDED === one && !seen.includes?(one) }
+    seen << line
+    last = line.strip[8..-1].split("::")[-1]
+    next if text.includes?("module #{last}\n")
+    # Boş işaret modülü: `module Mappable; end`.
+    if files.values.any? { |one| one.split("\n").includes?("module #{last}; end") }
+      text = text.split("\n").reject { |one| one == line }.join("\n")
+      next
+    end
+    homes = files.keys.select { |path| files[path].split("\n").includes?("module #{last}") }
+    next unless homes.size == 1 && (body = mixed(homes[0], files[homes[0]], last, true))
+    pad = " " * (line.size - line.lstrip.size)
+    inner = body.split("\n").map { |one| one.empty? ? one : "#{pad}#{one}" }.join("\n")
+    text = text.split("\n").map { |one| one == line ? inner : one }.join("\n")
+    files[homes[0]].split("\n").each { |one| text = with_header(text, one) if one.starts_with?("import ") }
+  end
+  text
 end
 
 # Modülün kendi def'i ya da makrosu `pub` olur; bilerek `private` yazılana dokunulmaz.

@@ -13,6 +13,7 @@ import shapes::{shapes}
 import clash::{parted, unshadowed}
 import ecr::{with_templates}
 import bangs::{unbanged, bangs, with_bangs}
+import guess::{unfolded}
 import mend::{with_import}
 import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
 import extend::{absorbed, extended, fleshed?, homes?, mixins, reachable, reaches?, rewrapped, stubs, taken_in, unwrapped, without}
@@ -346,6 +347,11 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
     packages(project, rules).each { |name| known << names("#{project}/lib/#{name}/src", given) }
   end
   sources = given ? Dir.glob("#{project.gsub("\\", "/")}/src/**/*.cr").compact_map { |path| source?(path) } : [] of String
+  modules = {} of String => String
+  iyi_files(given || into).each do |path|
+    text = path.ends_with?("_test.iyi") ? nil : source?(path)
+    modules[path] = text if text.is_a?(String)
+  end
   Dir.mkdir_p(into)
   # Ad çakışırsa klasörü öne yazılır: `middleware/filters_spec.cr`.
   root = folder ? from : File.dirname(from)
@@ -365,6 +371,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
     text = with_import(made.text, "compat/crystal")
     text = with_import(text, "std/regex", "Regex") if LITERAL === text
     text = with_import(text, "std/time", "Time") if TIMED === mask(text)
+    text = unfolded(text, modules)
     save target, text
     puts "#{name}.iyi: #{made.tests} test, elle: #{made.left.size}#{made.left.empty? ? "" : " (satır #{made.left.join(", ")})"}"
     puts "  `__DIR__` geçiyor: dosyanın yeri değişti, yolu denetle" if source.includes?("__DIR__")

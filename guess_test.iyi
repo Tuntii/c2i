@@ -1,6 +1,6 @@
 module guess_test
 
-import guess::{guesses}
+import guess::{unfolded, guesses}
 
 FILES = {
   "term/colors" => "module term/colors\n\npub class Color\nend\ndef go(a)\nend\nprivate def shy\nend",
@@ -90,4 +90,10 @@ test "a type only its importer has goes from the parameters" do
   text = "abstract class Rule\n  abstract def match(parser : Parser, node : Node) : Bool\nend"
   made = guesses({"a" => text, "b" => "import a\nmodule Parser\nend"}, "a", "undefined constant Parser", 2, 29)
   assert_includes(made[-1].text, "def match(parser, node : Node) : Bool")
+end
+
+test "a test that includes a mixin gets its body" do
+  made = unfolded("module a_test\n\nclass A\n  include DB::Shut\nend", {"d_b" => "module d_b\nimport std/time::{Time}\nmodule Shut\n  def shut? : Bool\n    true\n  end\nend"})
+  assert_includes(made, "class A\n  def shut? : Bool\n    true\n  end\nend")
+  assert_includes(made, "import std/time::{Time}")
 end

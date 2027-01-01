@@ -43,6 +43,8 @@ pub def bangs(sources : Array(String)) : Bangs
       next unless call || SORTS === code
       # Projenin kendi `reverse!`i: `migrate` adı her yerde aynı değiştirir.
       next if call && call[1] != "sort" && call[1] != "merge" && own.has_key?(call[1])
+      # `end.uniq!`: blok yeni bir değer verdi, `!`siz hâli aynı sonuçtur.
+      next if call && code.strip.starts_with?("end.#{call[1]}!")
       name = call ? call[1] : "sort"
       line = line.strip
       bare = line.gsub("#{name}!", name)

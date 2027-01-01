@@ -16,3 +16,7 @@ end
 test "a test calls the project's bang method by the name it has now" do
   assert_eq("A.check(1)\nb.sort!\nc.go!", unbanged("A.check!(1)\nb.sort!\nc.go!", ["def self.check!(a)\nend\ndef go!\nend\ndef go\nend"]))
 end
+
+test "a bang on a block's fresh value is not needed" do
+  assert_eq("end.uniq", with_bangs("end.uniq", bangs(["end.uniq!"])))
+end
