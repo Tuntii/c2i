@@ -87,3 +87,7 @@ test "a def called by the module's name stays out of the wrapper" do
   assert_includes(made, "module Parser\n\n  def other")
   assert(!made.includes?("  def parse"))
 end
+
+test "a mixin whose every def stays out is still there to include" do
+  assert_includes(rewrapped("module p\n\n# ── a/parser.cr ──\ndef parse(s)\nend\n", "Parser", ["parse"]), "module Parser\nend")
+end

@@ -558,3 +558,47 @@ def split(params : String) : Array(String)
   parts << params[from..-1] unless params[from..-1].strip.empty?
   parts
 end
+
+HOLDS  = Regex.new("^(\\s*)(?:pub |private |protected )*def ([a-z_][A-Za-z0-9_]*[?!]?)\\(.*&([a-z_]+) : ")
+OPENER = Regex.new("\\.([a-z_][A-Za-z0-9_]*[?!]?)(?:\\([^()]*\\))? (?:do|\\{)(?: ?\\|[^|]*\\|)?\\s*$")
+MEANT  = Regex.new("^(\\s+(?:pub |private |protected )*def .*\\)) : \\(?::.* forall R$")
+
+# Bir def'in bloğu değere dönünce (`capturing`), ona verdiği blokta `yield` eden def de dönmelidir.
+# Derleyici bunu ancak def çağrılınca söyler; hiç çağrılmayan def'te hata kullanana kalırdı.
+pub def relayed(text : String) : String
+  loop do
+    codes = mask(text).split("\n")
+    held = [] of String
+    codes.each_with_index do |code, at|
+      next unless found = HOLDS.match(code)
+      rest = codes[at + 1..-1].take_while { |one| one.rstrip != "#{found[1]}end" }
+      held << found[2] if rest.any?(&.includes?("#{found[3]}.call"))
+    end
+    changed = nil.as(String?)
+    codes.each_with_index do |code, at|
+      next if changed || !(PASSED === code)
+      pad = indent(code)
+      top = at - 1
+      inside = false
+      while top >= 0 && pad > 0
+        row = codes[top]
+        unless row.strip.empty? || indent(row) >= pad
+          pad = indent(row)
+          break if row.includes?("def ")
+          inside ||= (found = OPENER.match(row)) ? held.includes?(found[1]) : false
+        end
+        top -= 1
+      end
+      next unless inside && top >= 0 && (made = captured(text, at + 1))
+      rows = made.split("\n")
+      # Dönen tip artık bloğun verdiğidir, testte görülen değil.
+      if told = MEANT.match(rows[top])
+        rows[top] = "#{told[1]} forall R"
+      end
+      changed = rows.join("\n")
+    end
+    return text unless changed && changed != text
+    text = changed
+  end
+  text
+end

@@ -44,9 +44,9 @@
 "benchmark" = "std/benchmark"
 "socket" = "std/socket"
 "openssl" = "std/tls"
-"compress/gzip" = "std/compress"
-"compress/zlib" = "std/compress"
-"compress/deflate" = "std/compress"
+"compress/gzip" = "compat/compress"
+"compress/zlib" = "compat/compress"
+"compress/deflate" = "compat/compress"
 "compress/zip" = "std/zip"
 "ecr" = "std/eiy"
 "set" = ""
@@ -80,7 +80,6 @@
 
 # Karşılığı olmayan üst sınıf -> neden. Ondan türeyen sınıf kurulduğu an bunu söyleyip durur.
 [missing]
-"HTTP::CompressHandler" = "sıkıştıran üst sınıfın karşılığı yok, önündeki vekile (nginx) bırak"
 
 # Crystal'in adı -> onu veren iyi modülü ve oradaki adı. En uzun ad kazanır.
 # Aynı ad, aynı arayüz demek değildir: farkı derleyici söyler.
@@ -116,6 +115,13 @@
 "HTTP::Server::Response" = "compat/http::HTTPServerResponse"
 "HTTP::Headers" = "compat/http::HTTPHeaders"
 "HTTP::Handler" = "compat/http::HTTPHandler"
+"HTTP::CompressHandler" = "compat/compress::HTTPCompressHandler"
+"Compress::Gzip::Reader" = "compat/compress::GzipReader"
+"Compress::Zlib::Reader" = "compat/compress::ZlibReader"
+"Compress::Deflate::Reader" = "compat/compress::DeflateReader"
+"Compress::Gzip::Writer" = "compat/compress::GzipWriter"
+"Compress::Zlib::Writer" = "compat/compress::ZlibWriter"
+"Compress::Deflate::Writer" = "compat/compress::DeflateWriter"
 "HTTP::StaticFileHandler" = "compat/static::StaticFiles"
 "HTTP::WebSocketHandler" = "compat/websocket::HTTPWebSocketHandler"
 "HTTP::Server::Response::Output" = "compat/http::HTTPOutput"
@@ -415,9 +421,16 @@ replace = "Log.for(\"app\")"
 [[rule]]
 id = "without"
 kind = "auto"
-match = '\bflag\?\(:without_(openssl|zlib)\)'
-why = "uyum paketinde TLS ve sıkıştırma yazarı yok, onsuz dal seçilir"
+match = '\bflag\?\(:without_openssl\)'
+why = "uyum paketinde TLS yok, onsuz dal seçilir"
 replace = "true"
+
+[[rule]]
+id = "with-zlib"
+kind = "auto"
+match = '\bflag\?\(:without_zlib\)'
+why = "sıkıştırma `compat/compress`te var"
+replace = "false"
 
 [[rule]]
 id = "websocket-version"

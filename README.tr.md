@@ -100,13 +100,11 @@ kind = "off"
 
 ## Sınırlar
 
-- Sıkıştırma (`HTTP::CompressHandler`) çevrilmez. Ondan türeyen sınıf kurulduğu an nedenini söyleyip
-  durur; `KALAN.md` hepsini sayar.
 - Statik dosya bütün okunup gönderilir. `compat/static.iyi` birden çok `Range` isteğine dosyanın tamamını verir.
 - WebSocket ve SSE çalışır. WebSocket'te `stream`, `receive` ve istemci tarafı (`HTTP::WebSocket.new(uri)`)
   yok. `flush` ile akan cevaptan sonra bağlantı kapanır; `flush` çağırmayan cevap bütün gönderilir.
 - Makro içinde açılan şablon (`ECR.embed`, Kemal'in `render`i) çevrilmez.
-- TLS yok: `without_openssl` ve `without_zlib` dalları seçilir.
+- TLS yok: `without_openssl` dalı seçilir.
 - Exception'ın izi (`backtrace`, `caller`) ve son eşleşme (`$~`) iyi'de yok.
 - Çağrılmayan generic metodu derleyici denetlemez. "Derlendi" yetmez, `spec` ile testleri koş.
 - `check`in "kurala takılmayan satır" sayısı bir üst sınırdır: yalnız bilinen

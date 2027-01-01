@@ -404,15 +404,19 @@ pub def rewrapped(text : String, name : String, kept : Array(String) = [] of Str
   end
   outside = [] of String
   inside = [] of String
+  left = false
   chunks(lines[from + 1...stop]).each do |chunk|
     head = chunk.find { |line| !remark?(line) } || ""
-    if member?(head) && !kept.any? { |one| Regex.new("^(?:pub )?def (?:self\\.)?#{Regex.escape(one)}([ (:]|$)") === head }
+    called = kept.any? { |one| Regex.new("^(?:pub )?def (?:self\\.)?#{Regex.escape(one)}([ (:]|$)") === head }
+    left ||= called
+    if member?(head) && !called
       chunk.each { |line| inside << (line.empty? ? "" : "  #{line.starts_with?("pub ") ? line[4..-1] : line}") }
     else
       chunk.each { |line| outside << line }
     end
   end
-  return text if inside.empty?
+  # Hepsi dışarıda kaldıysa boş sarmal gerekir: `include` başka bir türü bulmasın.
+  return text if inside.empty? && !left
   (lines[0..from] + outside + ["module #{name}"] + inside + ["end", ""] + lines[stop..-1]).join("\n")
 end
 

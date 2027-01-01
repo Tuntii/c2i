@@ -1,0 +1,226 @@
+# Crystal'in `Compress::*::Writer`ı, `Reader`ı ve `HTTP::CompressHandler`ı, `std/compress`in üstünde.
+# `convert` bunu çıktıya kopyalar.
+module compat/compress
+
+import std/compress::{Deflater, Envelope, Inflater}
+import std/slice::{Bytes}
+import compat/crystal
+import compat/crystal::{CustomIO}
+import compat/http::{HTTPContext, HTTPHandler, HTTPServerResponse}
+
+# Yazılanı biriktirip sıkıştırır: her parça ayrı blok olur, küçük parça boşuna yer tutar.
+PIECE = 65536
+
+pub abstract class PackingIO < CustomIO
+  property sync_close : Bool = false
+  @io : IyiIO | HTTPServerResponse
+  @deflater : Deflater
+  @held : Array(String) = [] of String
+  @size : Int32 = 0
+  @shut : Bool = false
+
+  def initialize(@io : IyiIO | HTTPServerResponse, envelope : Envelope, level : Int32, @sync_close : Bool)
+    super()
+    @deflater = Deflater.new(envelope, level < 0 ? 6 : level)
+  end
+
+  def read(slice : Bytes) : Int32
+    raise "a compressing IO is only written to"
+  end
+
+  def write(slice : Bytes) : Nil
+    check_open
+    @held << String.new(slice)
+    @size += slice.size
+    pack if @size >= PIECE
+  end
+
+  def flush : Nil
+    return if @shut
+    pack
+    @io.flush
+  end
+
+  def close : Nil
+    return if @shut
+    pack
+    @shut = true
+    @io << @deflater.finish
+    @io.close if @sync_close
+  end
+
+  def closed? : Bool
+    @shut
+  end
+
+  private def pack : Nil
+    return if @size == 0
+    @io << @deflater.compress(@held.join(""))
+    @held = [] of String
+    @size = 0
+  end
+end
+
+pub class GzipWriter < PackingIO
+  def initialize(io : IyiIO | HTTPServerResponse, level : Int32 = -1, sync_close : Bool = false)
+    super(io, Envelope::Gzip, level, sync_close)
+  end
+
+  def self.open(io : IyiIO | HTTPServerResponse, level : Int32 = -1, sync_close : Bool = false, & : GzipWriter -> _) : Nil
+    made = new(io, level, sync_close)
+    defer made.close
+    yield made
+  end
+end
+
+pub class ZlibWriter < PackingIO
+  def initialize(io : IyiIO | HTTPServerResponse, level : Int32 = -1, sync_close : Bool = false)
+    super(io, Envelope::Zlib, level, sync_close)
+  end
+
+  def self.open(io : IyiIO | HTTPServerResponse, level : Int32 = -1, sync_close : Bool = false, & : ZlibWriter -> _) : Nil
+    made = new(io, level, sync_close)
+    defer made.close
+    yield made
+  end
+end
+
+pub class DeflateWriter < PackingIO
+  def initialize(io : IyiIO | HTTPServerResponse, level : Int32 = -1, sync_close : Bool = false)
+    super(io, Envelope::Raw, level, sync_close)
+  end
+
+  def self.open(io : IyiIO | HTTPServerResponse, level : Int32 = -1, sync_close : Bool = false, & : DeflateWriter -> _) : Nil
+    made = new(io, level, sync_close)
+    defer made.close
+    yield made
+  end
+end
+
+# Cevabı, istemcinin kabul ettiğine göre gzip ya da deflate ile sıkıştırır.
+pub class HTTPCompressHandler < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    context.response.output = ChoosingIO.new(context.response.output, context)
+    call_next(context)
+  end
+end
+
+# Karar ilk yazmada verilir: o ana kadar cevap kendi kodlamasını seçmiş olabilir.
+class ChoosingIO < CustomIO
+  @io : IyiIO
+  @checked : Bool = false
+
+  def initialize(@io : IyiIO, @context : HTTPContext)
+    super()
+  end
+
+  def read(slice : Bytes) : Int32
+    raise "a compressing IO is only written to"
+  end
+
+  def write(slice : Bytes) : Nil
+    choose unless @checked
+    @io << String.new(slice)
+  end
+
+  def flush : Nil
+    @io.flush
+  end
+
+  def close : Nil
+    @io.close
+  end
+
+  def closed? : Bool
+    @io.closed?
+  end
+
+  private def choose : Nil
+    @checked = true
+    response = @context.response
+    return if response.wrote_headers? || response.headers.has_key?("Content-Encoding")
+    asked = @context.request.headers
+    if asked.includes_word?("Accept-Encoding", "gzip")
+      response.headers["Content-Encoding"] = "gzip"
+      @io = GzipWriter.new(@io, sync_close: true)
+    elsif asked.includes_word?("Accept-Encoding", "deflate")
+      response.headers["Content-Encoding"] = "deflate"
+      @io = DeflateWriter.new(@io, sync_close: true)
+    else
+      return
+    end
+    response.headers.delete("Content-Length")
+  end
+end
+
+pub abstract class UnpackingIO < CustomIO
+  property sync_close : Bool = false
+  @inflater : Inflater
+  @held : String = ""
+  @at : Int32 = 0
+  @shut : Bool = false
+
+  def initialize(@io : IyiIO, envelope : Envelope, @sync_close : Bool)
+    super()
+    @inflater = Inflater.new(envelope) { (piece = io.read_bytes(4096)).empty? ? nil : piece }
+  end
+
+  def read(slice : Bytes) : Int32
+    check_open
+    if @at >= @held.bytesize
+      got = @inflater.read(65536)
+      raise got.message unless got.is_a?(String)
+      @held, @at = got, 0
+    end
+    count = {slice.size, @held.bytesize - @at}.min
+    count.times { |i| slice[i] = @held.byte_at(@at + i) }
+    @at += count
+    count
+  end
+
+  def close : Nil
+    return if @shut
+    @shut = true
+    @io.close if @sync_close
+  end
+
+  def closed? : Bool
+    @shut
+  end
+end
+
+pub class GzipReader < UnpackingIO
+  def initialize(io : IyiIO, sync_close : Bool = false)
+    super(io, Envelope::Gzip, sync_close)
+  end
+
+  def self.open(io : IyiIO, sync_close : Bool = false, & : GzipReader -> T) : T forall T
+    made = new(io, sync_close)
+    defer made.close
+    yield made
+  end
+end
+
+pub class ZlibReader < UnpackingIO
+  def initialize(io : IyiIO, sync_close : Bool = false)
+    super(io, Envelope::Zlib, sync_close)
+  end
+
+  def self.open(io : IyiIO, sync_close : Bool = false, & : ZlibReader -> T) : T forall T
+    made = new(io, sync_close)
+    defer made.close
+    yield made
+  end
+end
+
+pub class DeflateReader < UnpackingIO
+  def initialize(io : IyiIO, sync_close : Bool = false)
+    super(io, Envelope::Raw, sync_close)
+  end
+
+  def self.open(io : IyiIO, sync_close : Bool = false, & : DeflateReader -> T) : T forall T
+    made = new(io, sync_close)
+    defer made.close
+    yield made
+  end
+end

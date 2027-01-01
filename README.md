@@ -168,9 +168,7 @@ Ten more projects are converted and tested every four hours: [iyi.tuntii.com](ht
 - The tool's messages, `KALAN.md`, `AJAN.md` and the comments in the source are in Turkish.
 - "It compiles" is not enough. The compiler does not check a generic method nobody calls, so convert the
   specs and run them.
-- `HTTP::CompressHandler` is not converted. A class that inherits from it stops with the reason when it is
-  created.
-- No TLS: the `without_openssl` and `without_zlib` branches are chosen.
+- No TLS: the `without_openssl` branch is chosen.
 - Templates opened inside a macro (`ECR.embed`, Kemal's `render`) are not converted.
 - iyi has no exception backtrace (`backtrace`, `caller`) and no last match (`$~`).
 - A method that replaces a library method through `previous_def` is not converted; `KALAN.md` names it.

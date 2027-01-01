@@ -11,6 +11,7 @@ import check::{scan, Report, Finding}
 import spec::{spec}
 import shapes::{literal, sampled, shapes, unleaked}
 import clash::{parted, unshadowed}
+import exceptions::{relayed}
 import ecr::{with_templates}
 import bangs::{unbanged, bangs, with_bangs}
 import guess::{unfolded}
@@ -22,6 +23,7 @@ import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi
 AGENT  = {{ read_file("rules/ajan.md") }}
 COMPAT = {{ read_file("compat/http.iyi") }}
 FORM = {{ read_file("compat/form.iyi") }}
+COMPRESS = {{ read_file("compat/compress.iyi") }}
 STATIC = {{ read_file("compat/static.iyi") }}
 SOCKETS = {{ read_file("compat/websocket.iyi") }}
 CRYSTAL = {{ read_file("compat/crystal.iyi") }}
@@ -158,7 +160,7 @@ def mutate(project : String, into : String) : Nil
     apart = parted(text, sources)
     apart.renamed.each { |line| puts "aynı ada inen işlev ayrıldı: #{line}" }
     fixed = with_namesakes(with_templates(with_bangs(unshadowed(apart.text, sources), found), templates), named)
-    fixed = sampled(literal(unleaked(fixed, leaked.uniq)))
+    fixed = relayed(sampled(literal(unleaked(fixed, leaked.uniq))))
     save path, fixed unless fixed == text
   end
   found.unclear.each { |line| puts "elle bak, yerinde değişiklik düşmüş olabilir: #{line}" }
@@ -309,6 +311,7 @@ def carry(project : String, into : String, iyi22 : String, iyi : String, annotat
   save File.join(into, "compat/static.iyi"), STATIC
   save File.join(into, "compat/exceptions.iyi"), THROWN if rules.throws?
   save File.join(into, "compat/form.iyi"), FORM if rules.throws?
+  save File.join(into, "compat/compress.iyi"), COMPRESS if rules.throws?
   mended = [] of String
   refused = ask(iyi, into, done.modules, mended)
   save File.join(into, "KALAN.md"), remaining(done, refused, left, mended)

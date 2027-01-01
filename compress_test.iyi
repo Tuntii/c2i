@@ -1,0 +1,54 @@
+module compress_test
+
+import std/compress::{Gzip, Zlib, Deflate}
+import std/http::{Request}
+import std/io::{Memory}
+import compat/compress::{DeflateReader, DeflateWriter, GzipReader, GzipWriter, HTTPCompressHandler, ZlibWriter}
+import compat/crystal
+import compat/http::{HTTPContext, HTTPHandler, HTTPHeaders, HTTPRequest}
+
+LONG = "merhaba dünya\n" * 20_000
+
+test "writers compress what they are given" do
+  gzip, zlib, raw = Memory.new, Memory.new, Memory.new
+  GzipWriter.open(gzip) { |io| io << LONG; io.flush; io << "son" }
+  ZlibWriter.open(zlib) { |io| io << LONG }
+  DeflateWriter.open(raw) { |io| }
+  assert(gzip.to_s.bytesize < 5000)
+  assert_eq(LONG + "son", Gzip.decompress(gzip.to_s))
+  assert_eq(LONG, Zlib.decompress(zlib.to_s))
+  assert_eq("", Deflate.decompress(raw.to_s))
+  assert_eq(LONG + "son", GzipReader.open(Memory.new(gzip.to_s), &.gets_to_end))
+  assert_eq("", DeflateReader.open(Memory.new(raw.to_s), &.gets_to_end))
+end
+
+pub class Says < HTTPHandler
+  def call(context : HTTPContext) : Error?
+    context.response.content_length = 3
+    context.response.headers["Content-Encoding"] = "br" if context.request.path == "/br"
+    context.response.print "abc" unless context.request.path == "/empty"
+    nil
+  end
+end
+
+def said(path : String, accepted : String) : HTTPContext
+  env = HTTPContext.new(HTTPRequest.new("GET", path, HTTPHeaders.of({"Accept-Encoding" => accepted})))
+  first = HTTPCompressHandler.new
+  first.next = Says.new
+  first.call(env)
+  env.response.close
+  env
+end
+
+test "the handler compresses by what the client accepts" do
+  gzip = said("/", "deflate, gzip").response
+  assert_eq("gzip", gzip.headers["Content-Encoding"]?)
+  assert_eq(nil, gzip.headers["Content-Length"]?)
+  assert_eq("abc", Gzip.decompress(gzip.body))
+  assert_eq("abc", Deflate.decompress(said("/", "deflate").response.body))
+  {"/" => "br", "/br" => "gzip", "/empty" => "gzip"}.each do |path, accepted|
+    plain = said(path, accepted).response
+    assert(plain.headers["Content-Encoding"]? != "gzip")
+    assert_eq(path == "/empty" ? "" : "abc", plain.body)
+  end
+end

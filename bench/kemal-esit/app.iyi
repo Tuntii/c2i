@@ -1,0 +1,133 @@
+# `app.cr`in eşi, elle yazıldı; `convert` çıktısının içinde derlenir. Aracın çevirisi değildir:
+# aynı hata iki yanda birden gizlenmesin. Bir yanı değiştirirsen ötekini de değiştir.
+module esit_app
+
+import kemal_and_others
+import kemal_and_others::{Handler, Router}
+import macros
+import compat/crystal
+import compat/exceptions::{Exception, throw}
+import compat/http::{HTTPContext, HTTPHandler, json_text}
+import std/cookie::{Cookie}
+
+pub class Teapot < Exception
+end
+
+pub class Gate < Handler
+  def call(env : HTTPContext) : Nil
+    env.response.headers["X-Gate"] = env.request.path
+    if env.params.query["closed"]?
+      env.response.print("gate closed")
+      return
+    end
+    call_next env
+  end
+end
+
+pub class OnlyAdmin < Handler
+  only ["/admin", "/admin/:id"]
+  exclude ["/open"], "POST"
+
+  def call(env : HTTPContext) : Nil
+    return call_next(env) unless only_match?(env)
+    env.response.headers["X-Admin"] = "1"
+    call_next env
+  end
+end
+
+def dump(params) : String
+  String.build { |io| params.each { |k, v| io << k << "=" << v << ";" } }
+end
+
+folder = ENV["PUBLIC"]
+mode = ENV["MODE"]? || ""
+
+KemalAndOthers.logging false
+KemalAndOthers.public_folder folder
+KemalAndOthers.serve_static({"gzip" => true, "dir_listing" => ENV["MODE"]? != "custom", "dir_index" => ENV["MODE"]? != "custom"})
+KemalAndOthers.static_headers { |env, path, info| env.response.headers.add("X-Size", info.size.to_s) }
+
+KemalAndOthers.before_all { |env| env.response.headers["X-Before"] = "all"; env.set "who", "all" }
+KemalAndOthers.before_get("/f/*") { |env| env.set "who", "#{env.get("who")}+get" }
+KemalAndOthers.before_post("/f/one") { |env| Macros.halt env, 403, "no posts" }
+KemalAndOthers.after_all("/f/*") { |env| env.response.headers["X-After"] = env.get("who").to_s }
+KemalAndOthers.use Gate.new
+KemalAndOthers.use OnlyAdmin.new
+KemalAndOthers.use "/api", OnlyAdmin.new
+
+KemalAndOthers.get("/") { |_| "root" }
+KemalAndOthers.get("/nil") { |_| nil }
+KemalAndOthers.get("/number") { |_| 42 }
+KemalAndOthers.get("/users/:id") { |env| "user #{env.params.url["id"]}" }
+KemalAndOthers.get("/users/:id/posts/:post") { |env| dump(env.params.url) }
+KemalAndOthers.get("/files/*path") { |env| "files #{env.params.url["path"]}" }
+KemalAndOthers.get("/q") { |env| dump(env.params.query) }
+KemalAndOthers.get("/all") { |env| env.params.query.fetch_all("a").join(",") }
+KemalAndOthers.get("/admin") { |_| "admin" }
+KemalAndOthers.get("/admin/:id") { |env| "admin #{env.params.url["id"]}" }
+KemalAndOthers.get("/f/:name") { |env| "f #{env.params.url["name"]} #{env.get("who")}" }
+KemalAndOthers.post("/f/one") { |_| "never" }
+KemalAndOthers.post("/form") { |env| dump(env.params.body) }
+KemalAndOthers.put("/form") { |env| "put #{dump(env.params.body)}" }
+KemalAndOthers.patch("/form") { |env| "patch #{dump(env.params.body)}" }
+KemalAndOthers.delete("/form") { |env| "delete #{dump(env.params.query)}" }
+KemalAndOthers.options("/form") { |env| env.response.headers["Allow"] = "GET"; "" }
+KemalAndOthers.post("/json") { |env| json_text(env.params.json) }
+KemalAndOthers.post("/raw") { |env| (body = env.request.body) ? body.gets_to_end.inspect : "nil" }
+KemalAndOthers.post("/upload") do |env|
+  files = env.params.files.map { |name, file| "#{name}:#{file.filename}:#{file.size}:#{file.headers["Content-Type"]?}:#{file.tempfile.gets_to_end}" }
+  "#{files.join("|")} #{dump(env.params.body)}"
+end
+KemalAndOthers.post("/uploads") { |env| env.params.all_files.map { |name, files| "#{name}=#{files.map(&.filename).join(",")}" }.join(";") }
+KemalAndOthers.get("/headers") { |env| "#{env.request.headers["X-One"]?.inspect} #{env.request.headers["X-Two"]?.inspect}" }
+KemalAndOthers.get("/cookies") do |env|
+  env.response.cookies << Cookie.new("seen", "a-b", path: "/", http_only: true, max_age: 60_i64)
+  Cookie.parse_header(env.request.headers["Cookie"]? || "").map { |name, value| "#{name}=#{value}" }.join("|")
+end
+KemalAndOthers.get("/redirect") { |env| env.redirect "/users/1?a=b c" }
+KemalAndOthers.get("/redirect/body") { |env| env.redirect "/", 301, body: "moved" }
+KemalAndOthers.get("/halt") { |env| Macros.halt env, 401, "halted" }
+KemalAndOthers.get("/status/:code") { |env| env.response.status_code = env.params.url["code"].to_i; "code" }
+KemalAndOthers.get("/empty/:code") { |env| env.response.status_code = env.params.url["code"].to_i; nil }
+KemalAndOthers.get("/as/json") { |env| env.json({a: 1, b: [1.5, nil, "ç\n"], c: {d: true}}) }
+KemalAndOthers.get("/as/html") { |env| env.html "<b>ç</b>" }
+KemalAndOthers.get("/as/text") { |env| env.status(202).text "düz" }
+KemalAndOthers.get("/as/xml") { |env| env.xml "<a/>" }
+KemalAndOthers.get("/boom") { |_| throw Exception.new("boom") }
+KemalAndOthers.get("/teapot") { |_| throw Teapot.new("short and stout") }
+KemalAndOthers.get("/late") { |env| env.response.print "written"; env.response.flush; throw Exception.new("after") }
+KemalAndOthers.get("/send") { |env| KemalAndOthers.send_file env, "#{folder}/hello.txt" }
+KemalAndOthers.get("/send/name") { |env| KemalAndOthers.send_file env, "#{folder}/hello.txt", "text/x-own", filename: "é \"q\".txt" }
+KemalAndOthers.get("/send/bytes") { |env| KemalAndOthers.send_file env, "bytes".to_slice, filename: "b.bin", disposition: "inline" }
+KemalAndOthers.get("/send/none") { |env| KemalAndOthers.send_file env, "/no/such/file" }
+KemalAndOthers.get("/big") { |_| "0123456789" * 20_000 }
+KemalAndOthers.get("/stream") { |env| 3.times { |i| env.response.print "part#{i}"; env.response.flush } }
+KemalAndOthers.get("/length") { |env| env.response.content_length = 3; "abc" }
+KemalAndOthers.get("/path") { |env| "#{env.request.path} #{env.request.resource} #{env.request.query.inspect} #{env.request.method}" }
+KemalAndOthers.get("/ünlü/:ad") { |env| "ünlü #{env.params.url["ad"]}" }
+KemalAndOthers.sse("/events") { |stream, _| 2.times { |i| stream.send("a\nb#{i}", event: "tick", id: i.to_s) }; stream.comment "end" }
+KemalAndOthers.ws("/chat/:room") do |socket, env|
+  room = env.ws_route_lookup.params["room"]
+  socket.on_message { |text| text == "bye" ? socket.close(1000, "bye") : socket.send("#{room}: #{text}") }
+  socket.on_binary { |bytes| socket.send(bytes) }
+end
+
+api = Router.new
+api.before { |env| env.response.headers["X-Api"] = "v1" }
+api.get("/things/:id") { |env| "thing #{env.params.url["id"]}" }
+api.post("/things") { |env| env.status(201); "made #{dump(env.params.body)}" }
+api.namespace("/deep") { get("/er") { |_| "deeper" } }
+KemalAndOthers.mount "/api", api
+
+KemalAndOthers.error(Teapot) { |env, ex| env.response.status_code = 418; "teapot #{ex.message}" }
+KemalAndOthers.error(403) { |_, _| "custom 403" }
+if mode == "custom"
+  KemalAndOthers.error(404) { |env, _| "custom 404 #{env.request.path}" }
+  KemalAndOthers.error(500) { |_, ex| "custom 500 #{ex.message}" }
+end
+
+KemalAndOthers.config.host_binding = "127.0.0.1"
+KemalAndOthers.config.env = mode == "custom" ? "development" : "production"
+KemalAndOthers.config.max_request_body_size = 100_000
+KemalAndOthers.config.shutdown_message = false
+KemalAndOthers.run(ENV["PORT"].to_i, [] of String)

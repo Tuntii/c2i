@@ -33,9 +33,12 @@ pub class FormData
   # shortcut: gövde önce bütün okunur, büyük yüklemede bellek tutar; gerekince `BodyReader`ı doğrudan ver.
   def self.parse(io : IO, boundary : String, & : FormPart -> _) : Nil
     parts = Multipart.new(BodyReader.text(io.gets_to_end), boundary)
+    empty = true
     while true
       part = parts.next_part
+      throw MultipartError.new("Invalid multipart message: no parts") if part.nil? && empty
       break if part.nil?
+      empty = false
       throw MultipartError.new(part.message) unless part.is_a?(Part)
       text = part.read_all
       throw MultipartError.new(text.message) unless text.is_a?(String)
