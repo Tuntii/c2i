@@ -101,4 +101,6 @@ end
 test "a block whose type nothing says takes the def's" do
   text = "def go(args) : ResultSet\n  rescued1 = attempt do\n    perform(args)\n  end\nend"
   assert_includes(guesses({"a" => text}, "a", "can't infer block return type, try to cast", 2, 14)[0].text, "    (perform(args)).as(ResultSet)\n")
+  longer = text.sub("    perform(args)\n", "    around do\n      perform(args)\n    end\n")
+  assert_includes(guesses({"a" => longer}, "a", "can't infer block return type, try to cast", 2, 14)[0].text, "    end.as(ResultSet)\n")
 end

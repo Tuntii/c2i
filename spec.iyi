@@ -23,6 +23,7 @@ IT     = Regex.new("^(\\s*)it\\s.*\\bdo\\s*$")
 NEEDS  = Regex.new("^\\s*require\\s+\"(?:\\.\\.?/(?:.*/)?([^/\"]+))?")
 AFTER  = Regex.new(" ((?:if|unless) .+)$")
 RAISES = Regex.new("^(\\s*(?:[a-z_][a-z0-9_]* = )?)expect_raises(?:\\s+([A-Z][A-Za-z0-9_:]*)|\\((.+)\\))(\\s*(?:do|\\{).*)$")
+UNPAREN = Regex.new("expect_raises ([A-Z][A-Za-z0-9_:]*, .+) (do|\\{)")
 SPREAD = Regex.new("^(\\s*)([^\\s.].*)\\.should eq\\((.*)$")
 SPLIT  = Regex.new("\\n\\s*\\.should\\b")
 SHOULD = Regex.new("^(\\s*)([^\\s.].*)\\.should(_not)?[ (]")
@@ -92,6 +93,7 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "#{" " * (margin + 2)}before_each" if reset
       next
     end
+    line = line.sub(UNPAREN, "expect_raises(\\1) \\2")
     if raises = RAISES.match(line)
       # Taklitte hata fırlar, değilse dönüş değeridir.
       named = rules.throws? ? "raised" : "assert_error"

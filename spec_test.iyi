@@ -100,3 +100,7 @@ end
 test "a message after the expectation goes" do
   assert_includes(written("describe A do\n  it \"b\" do\n    w.count.should eq(0), \"not met\"\n  end\nend"), "  assert_eq(0, w.count)")
 end
+
+test "expect_raises without parentheses" do
+  assert_includes(written("describe A do\n  it \"b\" do\n    expect_raises Exception, \"no\" do\n      go\n    end\n  end\nend"), "raised(Exception, \"no\") do")
+end

@@ -110,8 +110,9 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
       top -= 1
     end
     last = stop - 1
-    if stop < lines.size && (head = DEFINED.match(lines[top])) && lines[last].size - lines[last].lstrip.size == pad.size + 2 && !lines[last].strip.starts_with?("end")
-      made << Guess.new(name, with_line(text, last + 1, "#{pad}  (#{lines[last].strip}).as(#{head[1]})"), "bloğun tipi def'in dönüş tipinden yazıldı")
+    if stop < lines.size && (head = DEFINED.match(lines[top])) && lines[last].size - lines[last].lstrip.size == pad.size + 2
+      typed = lines[last].strip == "end" ? "end" : "(#{lines[last].strip})"
+      made << Guess.new(name, with_line(text, last + 1, "#{pad}  #{typed}.as(#{head[1]})"), "bloğun tipi def'in dönüş tipinden yazıldı")
     end
   end
   # Blok artık bir değer: sonundaki `return`, `next` olur.
