@@ -1,6 +1,6 @@
 module guess_test
 
-import guess::{guesses}
+import guess::{unfolded, guesses}
 
 FILES = {
   "term/colors" => "module term/colors\n\npub class Color\nend\ndef go(a)\nend\nprivate def shy\nend",
@@ -40,6 +40,37 @@ test "an included module is written into the class" do
   assert_eq("module db/link\nclass Link\n  RED = 1\nend", guesses(files, "db/link", "undefined constant K::Tints", 3, 11)[0].text)
 end
 
+test "an ambiguous name is the project's" do
+  assert_eq("x = Mine::Options::Options.new", guesses({"a" => "x = Options.new"}, "a", "'Options' is ambiguous here: it is exported by both Compat::Crystal and Mine::Options. Qualify it", 1, 5)[0].text)
+  assert_eq(0, guesses({"a" => "x = Options.new"}, "a", "'Options' is ambiguous here: it is exported by both B and Mine. Qualify it", 1, 5).size)
+end
+
+test "a private type in an exported signature opens" do
+  assert_eq("class N\n  class Walk\n  end\nend", guesses({"n" => "class N\n  private class Walk\n  end\nend"}, "n", "private constant N::N::Walk referenced", 1, 1)[0].text)
+end
+
+test "an abstract def takes the types of what implements it" do
+  given = "module Q\n  abstract def build(query) : S\nend\nclass D\n  def build(query : ::String) : S\n  end\nend"
+  assert_eq("module Q\n  abstract def build(query : ::String) : S\nend\nclass D\n  def build(query : ::String) : S\n  end\nend", guesses({"k" => given}, "k", "abstract `def K::Q(S)#build(query)` must be implemented by K::D", 4, 1)[0].text)
+end
+
+test "a def the project added to a library module is called where it lives" do
+  files = {"m/ents" => "module m/ents\npub def decode(a : String)\nend", "m/u" => "module m/u\nx = HTML.decode(t).size"}
+  assert_eq("module m/u\n\nimport m/ents::{decode}\nx = decode(t).size", guesses(files, "m/u", "undefined method 'decode' for Std::Html::HTML.class", 2, 10)[-1].text)
+end
+
+test "a block that gives a Char is made text" do
+  assert_eq("s.gsub(R) do |c|\n  (go(c)).to_s\nend", guesses({"a" => "s.gsub(R) do |c|\n  go(c)\nend"}, "a", "expected block to return String, not (Char | String)", 1, 3)[0].text)
+end
+
+test "a constant whose owner already imports us moves here" do
+  files = {"u" => "module u\nimport std/text\nputs R::ESC", "r" => "module r\nimport u\npub ESC = \"a\"\npub B = ESC"}
+  made = guesses(files, "u", "undefined constant R::ESC", 3, 6)[-1]
+  assert_eq("module u\nimport std/text\n\npub ESC = \"a\"\nputs ESC", made.text)
+  assert_eq("r", made.with_path)
+  assert_eq("module r\nimport u\npub B = ESC", made.with_text)
+end
+
 test "a module calls its own def by its bare name" do
   assert_eq("app: y = go(1)", guesses({"app" => "y = App.go(1)"}, "app", "App does not export 'go', and a qualified name reaches only what a module exports, from inside it too: write `go` here", 1, 9).map { |one| "#{one.path}: #{one.text}" }[0])
 end
@@ -47,4 +78,29 @@ end
 test "a constant one module declares is imported, an unknown one is not" do
   assert_eq("app: y = Color.new", first("app", "undefined constant Term::Colors::Color", 5, 5))
   assert_eq("yok", first("app", "undefined constant Nowhere", 5, 5))
+end
+
+test "the last return of a captured block is a next, and its yield a call" do
+  text = "private abstract def build : Statement\n\nprivate def go(&)\n  @db.retry do\n    return yield build\n  end\nend"
+  made = guesses({"a" => text}, "a", "can't return from captured block, use next", 5, 5)
+  assert_includes(made[0].text, "def go(&block : Statement -> R) forall R\n  @db.retry do\n    next block.call(build)\n  end\nend")
+end
+
+test "a type only its importer has goes from the parameters" do
+  text = "abstract class Rule\n  abstract def match(parser : Parser, node : Node) : Bool\nend"
+  made = guesses({"a" => text, "b" => "import a\nmodule Parser\nend"}, "a", "undefined constant Parser", 2, 29)
+  assert_includes(made[-1].text, "def match(parser, node : Node) : Bool")
+end
+
+test "a test that includes a mixin gets its body" do
+  made = unfolded("module a_test\n\nclass A\n  include DB::Shut\nend", {"d_b" => "module d_b\nimport std/time::{Time}\nmodule Shut\n  def shut? : Bool\n    true\n  end\nend"})
+  assert_includes(made, "class A\n  def shut? : Bool\n    true\n  end\nend")
+  assert_includes(made, "import std/time::{Time}")
+end
+
+test "a block whose type nothing says takes the def's" do
+  text = "def go(args) : ResultSet\n  rescued1 = attempt do\n    perform(args)\n  end\nend"
+  assert_includes(guesses({"a" => text}, "a", "can't infer block return type, try to cast", 2, 14)[0].text, "    (perform(args)).as(ResultSet)\n")
+  longer = text.sub("    perform(args)\n", "    around do\n      perform(args)\n    end\n")
+  assert_includes(guesses({"a" => longer}, "a", "can't infer block return type, try to cast", 2, 14)[0].text, "    end.as(ResultSet)\n")
 end

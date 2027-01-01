@@ -64,12 +64,17 @@ arkadaşlarına döner. `--in ÇIKTI` verilirse türleri `convert`in çıktısı
 [ornek/kemal-iyi](ornek/kemal-iyi) Kemal'in çekirdeği, `convert` çıktısından elle bitirildi ve
 Kemal'in kendi testlerinden 343'ünü geçiyor. Neyin farklı, neyin eksik olduğu README'sinde.
 
-Elle bitirilmeyen, doğrudan `convert` çıktısı olan Kemal'in (`4e93873`, 1.15.0'dan dokuz commit sonrası) 19 modülünün 19'u derleniyor ve gerçek istek
-karşılıyor, varsayılan ayarla: statik dosya sunuyor, SSE parça parça akıyor, WebSocket konuşuyor
-([duman.iyi](bench/kemal-test/duman.iyi), [canli.iyi](bench/kemal-test/canli.iyi)). Kemal'in 646 testinden 526'sı geçiyor, 18'i
-kalıyor, 102'si derlenmiyor. Kalanların bir kısmı davranış farkı değil: iyi, içeriği aynı ama türü farklı iki
-Hash'i eşit saymaz.
+Elle bitirilmeyen, doğrudan `convert` çıktısı olan Kemal 1.15.0'ın 19 modülünün 19'u derleniyor, elle bakılacak 18 yer
+kalıyor. Varsayılan ayarla gerçek istek karşılıyor: statik dosya sunuyor, SSE parça parça akıyor, WebSocket konuşuyor
+([duman.iyi](bench/kemal-test/duman.iyi), [canli.iyi](bench/kemal-test/canli.iyi)). Kemal'in 600
+testinden 534'ü geçiyor, 10'u kalıyor, 56'sı derlenmiyor. Bu, 2 Ocak 2027'de bir Windows makinesindeki tek koşu; güncel
+sayı [iyi.tuntii.com](https://iyi.tuntii.com)'da.
 Ölçen: [bench/kemal-test/kos.py](bench/kemal-test/kos.py).
+
+Testleri de aynı araç çevirdiği için bir hata ikisinde birden gizlenebilir. Onu [esit.py](bench/kemal-esit/esit.py)
+yakalar: asıl Kemal'e ve çevrilmişine aynı 479 ham isteği iki ayrı ayarla atar; durumu, başlıkları, gövdeyi ve
+bağlantının nasıl bittiğini karşılaştırır. İlk koşusu statik dosyaların hiç sıkıştırılmadığını buldu. Şimdi kalan her
+farkın nedeni biliniyor ve betikte yazılı; çoğu iki standart HTTP kütüphanesinden geliyor.
 
 ## Kemal'in shard'ları
 
@@ -100,13 +105,11 @@ kind = "off"
 
 ## Sınırlar
 
-- Sıkıştırma (`HTTP::CompressHandler`) çevrilmez. Ondan türeyen sınıf kurulduğu an nedenini söyleyip
-  durur; `KALAN.md` hepsini sayar.
 - Statik dosya bütün okunup gönderilir. `compat/static.iyi` birden çok `Range` isteğine dosyanın tamamını verir.
 - WebSocket ve SSE çalışır. WebSocket'te `stream`, `receive` ve istemci tarafı (`HTTP::WebSocket.new(uri)`)
   yok. `flush` ile akan cevaptan sonra bağlantı kapanır; `flush` çağırmayan cevap bütün gönderilir.
 - Makro içinde açılan şablon (`ECR.embed`, Kemal'in `render`i) çevrilmez.
-- TLS yok: `without_openssl` ve `without_zlib` dalları seçilir.
+- TLS yok: `without_openssl` dalı seçilir.
 - Exception'ın izi (`backtrace`, `caller`) ve son eşleşme (`$~`) iyi'de yok.
 - Çağrılmayan generic metodu derleyici denetlemez. "Derlendi" yetmez, `spec` ile testleri koş.
 - `check`in "kurala takılmayan satır" sayısı bir üst sınırdır: yalnız bilinen

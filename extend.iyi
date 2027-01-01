@@ -310,6 +310,41 @@ def stopped(line : String, missing : Hash(String, String), names : Array(String)
   line
 end
 
+STUB = Regex.new("^(?:pub )?(?:abstract )?class ([A-Z][A-Za-z0-9_]*)$")
+
+# Yalnız adı duyurulmuş türler: `abstract class Connection` ve hemen `end`.
+pub def stubs(text : String) : Array(String)
+  lines = text.split("\n")
+  names = [] of String
+  lines.each_with_index do |line, index|
+    next unless found = STUB.match(line)
+    names << found[1] if index + 1 < lines.size && lines[index + 1] == "end"
+  end
+  names
+end
+
+# Türün gövdesi burada mı.
+pub def fleshed?(text : String, name : String) : Bool
+  lines = text.split("\n")
+  head = Regex.new("^(?:pub )?(?:abstract )?class #{name}\\b")
+  lines.each_with_index { |line, index| return true if head === line && index + 1 < lines.size && lines[index + 1] != "end" }
+  false
+end
+
+# *other*, tek başına duran karışım dosyasıdır; `include` edenin başına katılır, çünkü
+# modül kendisini `include` edenden önce tanımlanmalı.
+pub def taken_in(text : String, path : String, other : String) : String
+  lines = text.split("\n")
+  # Dosya birleşik değilse kendi gövdesi de bir bölüm olur.
+  unless lines.any? { |line| line.starts_with?("# ── ") }
+    at = lines.index { |line| !header?(line) && !line.starts_with?("module ") && !remark?(line) } || lines.size
+    lines = lines[0...at] + ["# ── kendisi ──"] + lines[at..-1]
+  end
+  first = lines.index { |line| line.starts_with?("# ── ") } || lines.size
+  head, body = other.split("\n").reject { |line| line.starts_with?("module ") }.partition { |line| header?(line) }
+  (lines[0...first] + head.reject { |line| lines.includes?(line) } + ["# ── #{path}.cr ──"] + body + lines[first..-1]).join("\n")
+end
+
 # `migrate`in açmadan bıraktığı `module Kemal ... end`: iyi'de iç modül olur ve kökü
 # gölgeler. *roots* projenin kök adları, *own* bu modülün kendi adı.
 pub def unwrapped(text : String, roots : Array(String), own : String) : String
@@ -341,21 +376,91 @@ end
 OUTER = Regex.new("^(?:abstract\\s+)?(?:class|struct|enum)\\s")
 INNER = Regex.new("^(?:abstract\\s+)?(?:class|struct|module|enum)\\s+([A-Z][A-Za-z0-9_]*)")
 
+MIXES  = Regex.new("^\\s+(?:include|extend) ([A-Z][A-Za-z0-9_]*)\\s*$")
+MEMBER = Regex.new("^(?:pub |private |protected )?(?:(?:abstract )?def |macro |getter|setter|property|include |extend |@)")
+CLASSY = Regex.new("^(?:pub |private )?def self\\.")
+
+# `include X` denen adlar.
+pub def mixins(text : String) : Array(String)
+  mask(text).split("\n").compact_map { |line| (found = MIXES.match(line)) ? found[1] : nil }.uniq
+end
+
+pub def homes?(path : String, name : String) : Bool
+  path.gsub("\\", "/").split("/")[-1].chomp(".cr").gsub("_", "").downcase == name.downcase
+end
+
+# `migrate`, dosyanın tek içeriği olan `module X`in sarmalını söker; `include X` boşa düşer.
+# *text*'te `X`in bölümündeki üyeler yeniden sarılır. Sabitler ve türler dışarıda kalır:
+# başkaları onları artık kısa adıyla anıyor.
+# *kept*: modülün adıyla çağrılan def'ler, sarmala girmez.
+pub def rewrapped(text : String, name : String, kept : Array(String) = [] of String) : String
+  lines = text.split("\n")
+  return text if lines.any? { |line| line.lstrip == "module #{name}" }
+  from = lines.index { |line| line.starts_with?("# ── ") && homes?(line.partition("# ── ")[2].split(" ")[0], name) }
+  return text unless from
+  stop = from + 1
+  while stop < lines.size && !lines[stop].starts_with?("# ── ")
+    stop += 1
+  end
+  outside = [] of String
+  inside = [] of String
+  left = false
+  chunks(lines[from + 1...stop]).each do |chunk|
+    head = chunk.find { |line| !remark?(line) } || ""
+    called = kept.any? { |one| Regex.new("^(?:pub )?def (?:self\\.)?#{Regex.escape(one)}([ (:]|$)") === head }
+    left ||= called
+    if member?(head) && !called
+      chunk.each { |line| inside << (line.empty? ? "" : "  #{line.starts_with?("pub ") ? line[4..-1] : line}") }
+    else
+      chunk.each { |line| outside << (called && line == head ? shown(line) : line) }
+    end
+  end
+  # Hepsi dışarıda kaldıysa boş sarmal gerekir: `include` başka bir türü bulmasın.
+  return text if inside.empty? && !left
+  (lines[0..from] + outside + ["module #{name}"] + inside + ["end", ""] + lines[stop..-1]).join("\n")
+end
+
+MADE = Regex.new("([(,] ?)([a-z_][a-z0-9_]*) = ([A-Z][A-Za-z0-9_:]*)\\.new\\b")
+
+# Modülün adıyla dışarıdan çağrılan def dışa açılır; `x = T.new` parametresi tipini söyler (R-2).
+def shown(head : String) : String
+  line = head.gsub(MADE, "\\1\\2 : \\3 = \\3.new")
+  line.starts_with?("def ") ? "pub #{line}" : line
+end
+
+def member?(head : String) : Bool
+  MEMBER === head && !(CLASSY === head)
+end
+
 MACRO  = Regex.new("^( *)(?:pub |private )?macro [a-z_]")
+OPENLY = Regex.new("^pub (?:abstract )?(?:class|struct|enum) ([A-Z][A-Za-z0-9_]*)")
 MODULE = Regex.new("^module ([A-Z][A-Za-z0-9_]*)$")
 
 # Makro çağıranın modülünde açılır, orada iç modülün kısa adı bilinmez; `module` satırı
 # `pub` da almaz. Makro gövdesinde ad, *own*'dan başlayarak yazılır.
 pub def reachable(text : String, own : String) : String
-  names = text.split("\n").compact_map { |line| (found = MODULE.match(line)) ? found[1] : nil }
+  names = text.split("\n").compact_map { |line| (found = MODULE.match(line) || OPENLY.match(line)) ? found[1] : nil }
   return text if names.empty?
-  named = Regex.new("(^|[^A-Za-z0-9_:])(#{names.join("|")})(\\.|::)")
+  named = Regex.new("(^|[^A-Za-z0-9_:\"])(#{names.join("|")})(\\.|::)")
+  in_macros(text) { |line| line.gsub(named, "\\1#{own}::\\2\\3") }
+end
+
+# Aynı sebeple, makrodaki `attempt` ve `throw` tam yoluyla yazılır.
+pub def carried(text : String, known : Array(String)) : String
+  # Projenin kendi hatası kütüphaneninki değildir.
+  known = known.reject { |one| Regex.new("(^|\\n) *(?:pub )?class #{one}\\b") === text }
+  calls = Regex.new("(^|[^A-Za-z0-9_:.@])(attempt|throw)( |$)")
+  types = Regex.new("(^|[^A-Za-z0-9_:.@])(#{known.join("|")})([^A-Za-z0-9_:]|$)")
+  in_macros(text) { |line| line.gsub(calls, "\\1Compat::Exceptions.\\2\\3").gsub(types, "\\1Compat::Exceptions::\\2\\3") }
+end
+
+def in_macros(text : String, & : String -> String) : String
   pad = nil.as(String?)
   text.split("\n").map do |line|
     if closing = pad
       pad = nil if line.rstrip == "#{closing}end"
       next line if line.lstrip.starts_with?("#")
-      line.gsub(named, "\\1#{own}::\\2\\3")
+      yield line
     else
       found = MACRO.match(line)
       pad = found[1] if found

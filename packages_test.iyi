@@ -16,3 +16,7 @@ end
 test "a function's new name" do
   assert_eq("frame_parser_parse", apart_name("A::B::Frame::Parser", "parse"))
 end
+
+test "a record inside a class comes with the class" do
+  assert_eq("record", spaces("module A\n  class B\n    record Options, a : Int32\n  end\nend")["A::B::Options"])
+end

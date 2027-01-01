@@ -13,6 +13,7 @@ ROOTED  = Regex.new("(^|[^A-Za-z0-9_.:@\"'])::raise\\b")
 OWN     = Regex.new("(^|\\n)\\s*(?:private )?def raise\\b")
 RAISE   = Regex.new("(^|[^A-Za-z0-9_.:@])raise(?:\\s|\\()")
 RAISED  = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise\\s+([A-Z@:]|[a-z_][A-Za-z0-9_]*(?:\\s+(?:if|unless)\\s|\\s*$))")
+CALLED  = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise\\([A-Z@:]")
 TEXT    = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise(\\s+)\"")
 TRAILER = Regex.new("^(\\s*)(?:(@?[a-z_][A-Za-z0-9_]*)\\s*=\\s*)?(.+?)\\s+rescue\\s+(.+?)\\s*$")
 LEAVES  = Regex.new("^(?:return|next|break|raise|throw)\\b")
@@ -25,6 +26,7 @@ BARRED  = Regex.new("(^|[^A-Za-z0-9_.:@])(?:yield|super|previous_def)\\b")
 LOOPS   = Regex.new("^\\s*(?:next|break)\\b")
 
 # İyi'nin kendi kütüphanesinin panic'i de yakalansın diye `Foreign` eklenen türler.
+AFTER   = Regex.new("\\S( ensure )\\S")
 LIBRARY = ["IO::", "File::", "JSON::", "YAML::", "HTTP::FormData::", "MIME::", "URI::", "Time::", "Socket::",
            "ArgumentError", "IndexError", "KeyError", "OverflowError", "TypeCastError"]
 
@@ -62,6 +64,8 @@ pub def exceptions(text : String) : Rewritten
       end
       lines = made
       edits += 1
+    elsif held = capturing(lines, codes, at)
+      lines = held
     else
       skipped << "#{at}:#{lines[at]}"
     end
@@ -69,7 +73,13 @@ pub def exceptions(text : String) : Rewritten
   codes = mask(lines.join("\n")).split("\n")
   body = [] of String
   lines.each_with_index do |line, index|
-    if trailing = trailer(line, codes[index], number)
+    after = AFTER.match(codes[index])
+    if after && ends_def?(codes, index, index, indent(line))
+      # `yield rs ensure rs.close`, def'in son satırı.
+      at = after.begin(1)
+      body << "#{" " * indent(line)}defer #{line[at + 8..-1].strip}" << line[0...at]
+      edits += 1
+    elsif trailing = trailer(line, codes[index], number)
       number += 1
       edits += 1
       trailing.each { |one| body << one }
@@ -101,7 +111,7 @@ def throws(line : String, own : Bool = false) : String
   elsif own
     return line
   end
-  if found = RAISED.match(code)
+  if found = RAISED.match(code) || CALLED.match(code)
     at = found.begin + found[1].size
     return line[0...at] + "throw" + line[at + 5..-1]
   end
@@ -135,6 +145,125 @@ def trailer(line : String, code : String, number : Int32) : Array(String)?
   made << (LEAVES === found[4] ? "#{pad}#{other} if #{name}.is_a?(Exception)" : "#{pad}#{name} = #{other} if #{name}.is_a?(Exception)")
   made << "#{pad}#{name}" unless found[2]?
   made
+end
+
+# Onarım için: *line*'daki `yield`in def'i bloğu değer olarak alır.
+pub def captured(text : String, line : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size
+  made = capturing(lines, mask(text).split("\n"), line - 1)
+  made ? made.join("\n") : nil
+end
+
+TAKES = Regex.new("^(\\s*(?:pub |private |protected )*def [^&]*)&([a-z_]*)\\)(\\s*:\\s*[^&]+)?$")
+# Değersiz `yield`; değer vereni `PASSED`.
+BARE   = Regex.new("(^|[^A-Za-z0-9_.:@])yield(?:\\s*$| (?:if|unless)\\b| ?[)}])")
+CALL   = Regex.new("(^|[^A-Za-z0-9_.:@])yield ([a-z_][A-Za-z0-9_]*)\\s*$")
+TOLD   = Regex.new("^(\\s*(?:pub |private |protected )*def [^&]*&)([a-z_]*) : [^)]*\\)")
+FULL   = Regex.new("(^|[^A-Za-z0-9_.:@])yield ([^ (){}][^(){}]*?)\\s*$")
+PASSED = Regex.new("(^|[^A-Za-z0-9_.:@])yield\\b")
+
+# `attempt`in bloğunda `yield` yazılamaz: def bloğu değer olarak alır, `yield` `block.call` olur.
+# nil: def'in başı görülemedi ya da bloğa değer veriyor.
+def capturing(lines : Array(String), codes : Array(String), at : Int32) : Array(String)?
+  top = at - 1
+  while top >= 0 && (codes[top].strip.empty? || indent(codes[top]) >= indent(codes[at]) || !codes[top].includes?("def "))
+    top -= 1
+  end
+  return nil if top < 0
+  head = TAKES.match(codes[top])
+  typed_head = TOLD.match(codes[top])
+  return nil unless head || typed_head
+  bottom = top + 1
+  while bottom < codes.size && codes[bottom].rstrip != "#{" " * indent(codes[top])}end"
+    bottom += 1
+  end
+  body = codes[top...bottom]
+  if typed_head
+    # Blok zaten tipli: yalnız adı ve çağrıları değişir.
+    # Değişecek `yield` yoksa nil: yoksa çağıran aynı yeri sonsuza dek dener.
+    return nil unless body[1..-1].any? { |code| PASSED === code }
+    return nil if body[1..-1].any? { |code| PASSED === code && !(BARE === code) && !(FULL === code) }
+    name = typed_head[2].empty? ? "block" : typed_head[2]
+    made = lines.dup
+    from = typed_head.begin(2)
+    made[top] = "#{lines[top][0...from]}#{name}#{lines[top][from + typed_head[2].size..-1]}"
+    (top + 1...bottom).each do |row|
+      if full = FULL.match(codes[row])
+        at = full.begin + full[1].size
+        made[row] = "#{made[row][0...at]}#{name}.call(#{made[row][at + 6, full[2].size]})"
+      else
+        made[row] = called_bare(made[row], name)
+      end
+    end
+    return made
+  end
+  return nil unless head
+  given = ""
+  unless body.none? { |code| PASSED === code && !(BARE === code) }
+    # `yield build`: verilenin tipi `def build : T`den bilinir.
+    called = body.select { |code| PASSED === code }.map { |code| (found = CALL.match(code)) ? found[2] : "" }.uniq
+    return nil unless called.size == 1 && !called[0].empty?
+    typed = Regex.new("^\\s*(?:pub |private |protected |abstract )*def #{called[0]} : ([A-Z][A-Za-z0-9_:]*)\\s*$")
+    types = codes.compact_map { |code| (found = typed.match(code)) ? found[1] : nil }.uniq
+    # `cnn.transaction do |tx|`: `def transaction(& : Transaction -> T)` söyler.
+    binds = Regex.new("\\.([a-z_][A-Za-z0-9_]*[?!]?)(?:\\([^()]*\\))? (?:do|\\{) ?\\|#{called[0]}\\|")
+    if outer = body.compact_map { |code| (found = binds.match(code)) ? found[1] : nil }.first?
+      taken = Regex.new("^\\s*(?:pub |private |protected )*def #{Regex.escape(outer)}\\b.*&[a-z_]* : ([A-Z][A-Za-z0-9_:]+) ->")
+      types = codes.compact_map { |code| (found = taken.match(code)) ? found[1] : nil }.uniq
+    end
+    return nil unless types.size == 1
+    given = "#{types[0]} "
+  end
+  return nil unless body.any? { |code| PASSED === code }
+  name = head[2].empty? ? "block" : head[2]
+  made = lines.dup
+  made[top] = "#{lines[top][0, head[1].size]}&#{name} : #{given}-> R)#{head[3]?} forall R"
+  (top + 1...bottom).each do |row|
+    if !given.empty? && (found = CALL.match(mask(made[row])))
+      from = found.begin + found[1].size
+      made[row] = "#{made[row][0...from]}#{name}.call(#{found[2]})#{made[row][from + 6 + found[2].size..-1]}"
+    end
+    made[row] = called_bare(made[row], name)
+  end
+  made
+end
+
+def called_bare(line : String, name : String) : String
+  while found = BARE.match(mask(line))
+    from = found.begin + found[1].size
+    line = "#{line[0...from]}#{name}.call#{line[from + 5..-1]}"
+  end
+  line
+end
+
+# `ensure`nin satırları `defer` olarak; birden çok satır bir bloğa girer.
+def deferred(finish : Array(String), pad : String, number : Int32) : Array(String)
+  made = [] of String
+  if finish.reject { |line| line.strip.empty? || line.lstrip.starts_with?("#") }.size == 1 && !finish.any? { |line| mask(line).includes?(" = ") || mask(line).includes?("= ") }
+    finish.each { |line| made << (line.strip.empty? || line.lstrip.starts_with?("#") ? line : "#{pad}  defer #{line.strip}") }
+  else
+    made << "#{pad}  finish#{number} = -> {"
+    finish.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
+    made << "#{pad}    nil"
+    made << "#{pad}  }"
+    made << "#{pad}  defer finish#{number}.call"
+  end
+  made
+end
+
+# `top`..`bottom` bir def'in son işi mi.
+def ends_def?(codes : Array(String), top : Int32, bottom : Int32, depth : Int32) : Bool
+  below = bottom + 1
+  while below < codes.size && codes[below].strip.empty?
+    below += 1
+  end
+  return false if below >= codes.size || codes[below].rstrip != "#{" " * (depth - 2)}end"
+  above = top - 1
+  while above >= 0 && (codes[above].strip.empty? || indent(codes[above]) >= depth)
+    above -= 1
+  end
+  above >= 0 && !(DEF.match(codes[above]).nil?)
 end
 
 # `at`taki `rescue`/`ensure`nin bloğu, yeni satırlarla. nil: çevrilemedi.
@@ -210,15 +339,12 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
     return nil if finish.any? { |line| RETURN === mask(line) }
     if is_def
       # `ensure` def'in sonunda, `defer` def'ten çıkarken: aynı an.
-      if finish.reject { |line| line.strip.empty? || line.lstrip.starts_with?("#") }.size == 1 && !finish.any? { |line| mask(line).includes?(" = ") || mask(line).includes?("= ") }
-        finish.each { |line| made << (line.strip.empty? || line.lstrip.starts_with?("#") ? line : "#{pad}  defer #{line.strip}") }
-      else
-        made << "#{pad}  finish#{number} = -> {"
-        finish.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
-        made << "#{pad}    nil"
-        made << "#{pad}  }"
-        made << "#{pad}  defer finish#{number}.call"
-      end
+      deferred(finish, pad, number).each { |line| made << line }
+    elsif opener == "begin" && clauses.empty? && other.nil? && ends_def?(codes, top, bottom, depth)
+      # `begin` def'in son işiyse `ensure` ile def'ten çıkış aynı andır; gövdesinde `yield` da durabilir.
+      made = lines[0...top] + deferred(finish, pad.chomp("  "), number)
+      body.each { |line| made << (line.starts_with?("  ") ? line[2..-1] : line) }
+      return made + lines[bottom + 1..-1]
     elsif leaves || body_codes.any? { |code| BARRED === code || (blocky && LOOPS === code) }
       # `begin ... ensure` içinden `return`: blok bir def olmadan yazılamaz.
       return nil
@@ -237,6 +363,14 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
         body = kept(body, one, "#{one}#{number}")
         ending = ending.map { |line| line.gsub(Regex.new("(^|[^A-Za-z0-9_.:@])#{one}\\b"), "\\1#{one}#{number}") }
       end
+      # `begin r = x ensure .. end` sonra `r`: blokta doğan değişken dışarıya değer olarak çıkar.
+      if opener == "begin" && (given = BORN.match(body_codes.reject(&.strip.empty?).last? || ""))
+        after = codes[bottom + 1..-1].take_while { |code| code.strip.empty? || indent(code) >= depth }
+        if given[1] && body_codes.count { |code| Regex.new("(^|[^A-Za-z0-9_.:@])#{given[1]}\\b") === code } == 1 && !known?(codes, top, opening, given[1]) && after.any? { |code| Regex.new("(^|[^A-Za-z0-9_.:@])#{given[1]}\\b") === code }
+          made[-1] = "#{pad}#{given[1]} = begin"
+          body = body.map { |line| (own = BORN.match(mask(line))) && own[1] == given[1] ? "#{pad}  #{line.partition("=")[2].strip}" : line }
+        end
+      end
       made << "#{pad}  rescued#{number} = attempt do"
       body.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
       # Testin değeri kullanılmaz; sonda dönen hata nesnesi fırlatılmış sanılmasın.
@@ -249,9 +383,31 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
     end
     return made + lines[bottom..-1]
   end
-  return nil if !is_def && last
+  if (finish = last) && !is_def
+    # `begin` def'in son işiyse `ensure` def'ten çıkarken koşar; kalan `rescue` sonraki turda çevrilir.
+    return nil unless opener == "begin" && ends_def?(codes, top, bottom, depth)
+    stop = opening + 1
+    while !(indent(codes[stop]) == depth && codes[stop].strip == "ensure")
+      stop += 1
+    end
+    return lines[0...top] + deferred(finish, pad.chomp("  "), number) + lines[top...stop] + lines[bottom..-1]
+  end
 
   name = "rescued#{number}"
+  # Gövde yalnız sonunda dönüyorsa dönüş `else` dalına geçer.
+  returns = false
+  if leaves && plain && !blocky && other.nil? && body_codes.count { |code| RETURN === code } == 1
+    row = body.size - 1
+    while row > 0 && body[row].strip.empty?
+      row -= 1
+    end
+    if body[row].starts_with?("#{pad}  return ") && !body[row].includes?(" if ") && !body[row].includes?(" unless ")
+      body[row] = "#{pad}  #{body[row].strip[7..-1]}"
+      body_codes = mask(body.join("\n")).split("\n")
+      returns = true
+      leaves = false
+    end
+  end
   barred = body_codes.any? { |code| BARRED === code || (code.strip.starts_with?("next") && LOOPS === code && indent(code) == depth + 2) }
   apart = [] of String
   # Gövde bir blok olur: içinde doğan değişkeni `rescue` göremez.
@@ -310,7 +466,7 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
   if rest = other
     rest.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
   else
-    made << "#{pad}    #{name}"
+    made << "#{pad}    #{returns ? "return " : ""}#{name}"
   end
   made << "#{pad}  end"
   made + [lines[bottom]] + apart + lines[bottom + 1..-1]
@@ -401,4 +557,48 @@ def split(params : String) : Array(String)
   end
   parts << params[from..-1] unless params[from..-1].strip.empty?
   parts
+end
+
+HOLDS  = Regex.new("^(\\s*)(?:pub |private |protected )*def ([a-z_][A-Za-z0-9_]*[?!]?)\\(.*&([a-z_]+) : ")
+OPENER = Regex.new("\\.([a-z_][A-Za-z0-9_]*[?!]?)(?:\\([^()]*\\))? (?:do|\\{)(?: ?\\|[^|]*\\|)?\\s*$")
+MEANT  = Regex.new("^(\\s+(?:pub |private |protected )*def .*\\)) : \\(?::.* forall R$")
+
+# Bir def'in bloğu değere dönünce (`capturing`), ona verdiği blokta `yield` eden def de dönmelidir.
+# Derleyici bunu ancak def çağrılınca söyler; hiç çağrılmayan def'te hata kullanana kalırdı.
+pub def relayed(text : String) : String
+  loop do
+    codes = mask(text).split("\n")
+    held = [] of String
+    codes.each_with_index do |code, at|
+      next unless found = HOLDS.match(code)
+      rest = codes[at + 1..-1].take_while { |one| one.rstrip != "#{found[1]}end" }
+      held << found[2] if rest.any?(&.includes?("#{found[3]}.call"))
+    end
+    changed = nil.as(String?)
+    codes.each_with_index do |code, at|
+      next if changed || !(PASSED === code)
+      pad = indent(code)
+      top = at - 1
+      inside = false
+      while top >= 0 && pad > 0
+        row = codes[top]
+        unless row.strip.empty? || indent(row) >= pad
+          pad = indent(row)
+          break if row.includes?("def ")
+          inside ||= (found = OPENER.match(row)) ? held.includes?(found[1]) : false
+        end
+        top -= 1
+      end
+      next unless inside && top >= 0 && (made = captured(text, at + 1))
+      rows = made.split("\n")
+      # Dönen tip artık bloğun verdiğidir, testte görülen değil.
+      if told = MEANT.match(rows[top])
+        rows[top] = "#{told[1]} forall R"
+      end
+      changed = rows.join("\n")
+    end
+    return text unless changed && changed != text
+    text = changed
+  end
+  text
 end

@@ -3,6 +3,8 @@
 # çevirir ve kalanı derleyiciye sorar.
 module convert
 
+import groups::{grouped}
+import extend::{carried}
 import std/text
 import std/regex::{Regex}
 import std/file::{File}
@@ -11,7 +13,7 @@ import std/process::{Process, ProcessResult}
 import mask::{mask, source?}
 import rules::{Rules}
 import check::{Report, scan_text}
-import exceptions::{exceptions}
+import exceptions::{exceptions, relayed}
 import packages::{Names, spaces}
 import mend::{mend, with_import}
 import shapes::{shapes}
@@ -37,6 +39,9 @@ end
 
 REQUIRE  = Regex.new("^\\s*require\\s+\"([^\"]+)\"")
 SHARDS   = Regex.new("^import crystal_shards\\s*$")
+# `compat/exceptions`in makroda geçebilecek türleri.
+THROWN   = %w(Exception ArgumentError IndexError KeyError RuntimeError NotImplementedError TypeCastError OverflowError IOError TimeError)
+ROOTED   = Regex.new("(^|[^A-Za-z0-9_:)\\]}])::([A-Z][A-Za-z0-9_]*)")
 CONSTANT = Regex.new("(^|[^A-Za-z0-9_:@])((?:[A-Z][A-Za-z0-9_]*)(?:::[A-Z][A-Za-z0-9_]*)*)")
 WORD     = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_!?"
 
@@ -46,6 +51,8 @@ CLASS    = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?class\\s+[A-
 DECLARED = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(?:class|struct|module|enum|alias|record|trait)\\s+([A-Z][A-Za-z0-9_]*)(\\s|<|,|\\(|$)")
 ASKING   = Regex.new("^(\\s*)(getter|property)\\?\\s+([a-z_][a-z0-9_]*)\\s*(?::\\s*([^=]+?))?\\s*(=.*)?$")
 
+# `property(data) { {} of String => Int32 }`: tip yazılmamış ama boş topluluk söylüyor.
+EMPTIED  = Regex.new("^(\\s*)(property|getter)[ (]([a-z_][a-z0-9_]*)\\)?\\s*\\{ ((?:\\{\\} of (.+) => (.+))|(?:\\[\\] of (.+))) \\}\\s*$")
 LAZY     = Regex.new("^(\\s*)(?:private\\s+)?getter\\s+([a-z_][a-z0-9_]*)\\s*:\\s*([^={]+?)\\s*(?:\\{\\s*(.+?)\\s*\\}|\\bdo)\\s*$")
 WRAPPED  = Regex.new("^(\\s*)(?:protected\\s+)?getter\\((.+)\\)(\\s*(?:\\{.*\\}|do))\\s*$")
 HANDLER  = Regex.new("^\\s*(?:include\\s+|(?:private\\s+|pub\\s+)?(?:abstract\\s+)?class\\s+[A-Za-z0-9_:]+\\s*<\\s*)[A-Za-z0-9_:]*Handler\\s*$")
@@ -88,7 +95,7 @@ pub def convert(into : String, rules : Rules, packages : Array(Names) = [] of Na
     text = shapes(text, version)
     if rules.throws?
       made = exceptions(text)
-      text = made.text
+      text = carried(relayed(made.text), THROWN)
       edits += made.edits
     end
     written, count = rewrite(text, rules, packages)
@@ -223,6 +230,7 @@ end
 
 # Bir modülün metni: çağrı adları, otomatik kurallar, türler ve import'ları.
 pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Names) : Tuple(String, Int32)
+  text = grouped(text)
   known = rules.types.dup
   packages.each do |package|
     next if package.modules.any? { |name| text.includes?("module #{name}\n") }
@@ -290,6 +298,13 @@ pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Na
       line = "#{wrapped[1]}getter #{line[wrapped.begin(2), wrapped[2].size]}#{line[wrapped.begin(3)..-1]}"
       masked = mask(line)
     end
+    if empty = EMPTIED.match(line)
+      type = (item = empty[7]?) ? "Array(#{item})" : "Hash(#{empty[5]}, #{empty[6]})"
+      line = memo(empty[1], empty[3], type, empty[4])
+      line += "\n\n#{empty[1]}def #{empty[3]}=(value : #{type})\n#{empty[1]}  @#{empty[3]} = value\n#{empty[1]}end" if empty[2] == "property"
+      masked = ""
+      edits += 1
+    end
     if (lazy = LAZY.match(masked)) && !masked.includes?("%")
       hidden = masked.lstrip.starts_with?("private ")
       line = memo(lazy[1], lazy[2], lazy[3], lazy[4]? ? line[lazy.begin(4), lazy[4].size] : nil)
@@ -322,7 +337,56 @@ pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Na
     edits += n
     body << line
   end
-  {unrolled(decided(with_imports(body, imports))), edits}
+  {loosened(widened(unrolled(decided(with_imports(body, imports))))), edits}
+end
+
+METHOD = Regex.new("^(\\s+)(?:[a-z]+ )*def ((?:self\\.)?[a-z_][A-Za-z0-9_]*[?!]?)")
+LOOSE  = Regex.new(" : Enumerable( = |,|\\))")
+
+# iyi'de `Tuple`, `Range` ve `Hash` `Enumerable` değildir: metodun kısıtı düşer, verileni derleyici
+# yine denetler. Aynı türde adaşı olan def'te kısıt hangisinin çağrılacağını seçer, kalır.
+pub def loosened(text : String) : String
+  return text unless LOOSE === text
+  lines = text.split("\n")
+  owners = [] of Tuple(Int32, Int32)
+  places = {} of Int32 => String
+  counts = {} of String => Int32
+  lines.each_with_index do |line, index|
+    next if line.strip.empty? || line.lstrip.starts_with?("#")
+    depth = line.size - line.lstrip.size
+    while !owners.empty? && owners[-1][0] >= depth
+      owners.pop
+    end
+    if found = METHOD.match(line)
+      key = "#{owners.empty? ? -1 : owners[-1][1]} #{found[2]}"
+      places[index] = key
+      counts[key] = (counts[key]? || 0) + 1
+    end
+    owners << {depth, index}
+  end
+  places.each { |index, key| lines[index] = lines[index].gsub(LOOSE, "\\1") if counts[key] == 1 }
+  lines.join("\n")
+end
+
+SIZED  = Regex.new("^(\\s*)(?:[a-z]+ )*def .* : (Int64|UInt64|Int16|UInt16|Int8|UInt8|UInt32|Float64)\\s*$")
+NUMBER = Regex.new("^(\\s*)(return )?(-?[0-9][0-9_]*)$")
+
+# `def id : Int64` ve sonunda `0`: Crystal sayıyı dönüş tipine kendisi çevirir.
+pub def widened(text : String) : String
+  lines = text.split("\n")
+  lines.each_with_index do |line, top|
+    next unless head = SIZED.match(line)
+    suffix = head[2].sub("UInt", "u").sub("Int", "i").sub("Float", "f")
+    at = top + 1
+    while at < lines.size && lines[at] != "#{head[1]}end"
+      last = lines[at + 1]? == "#{head[1]}end"
+      if (found = NUMBER.match(lines[at])) && (found[2]? || (last && found[1].size == head[1].size + 2))
+        lines[at] = "#{lines[at]}_#{suffix}"
+      end
+      at += 1
+    end
+  end
+  lines.join("\n")
 end
 
 # `getter? x : Bool = false`: iyi'de `?` okuyucusu elle yazılır.
@@ -378,8 +442,11 @@ end
 def replace(line : String, pattern : Regex, to : String) : String
   at = 0
   while found = pattern.match(mask(line), at)
-    # Kuralda `$1` ve `$2`: desenin grupları.
-    put = to.includes?("$") ? to.gsub("$1", found[1]? || "").gsub("$2", found[2]? || "") : to
+    # Kuralda `$1`..`$4`: desenin grupları. Metin satırdan alınır, maskede dizelerin içi boştur.
+    put = to
+    if to.includes?("$")
+      (1..4).each { |n| put = put.gsub("$#{n}", (part = found[n]?) ? line[found.begin(n), part.size] : "") }
+    end
     line = line[0...found.begin] + put + line[found.end..-1]
     at = found.begin + put.size
     break if at >= line.bytesize
@@ -413,6 +480,14 @@ def types(line : String, all : Hash(String, String), imports : Hash(String, Arra
   return {line, 0} if line.starts_with?("import ") || line.starts_with?("module ")
   count = 0
   at = 0
+  # `migrate`in yazdığı `::Time`: import edilen ad kökte değildir.
+  while found = ROOTED.match(mask(line), at)
+    at = found.begin(2)
+    next if own.has_key?(found[2]) || !(found[2] == "Time" || all.has_key?(found[2]))
+    line = line[0...at - 2] + line[at..-1]
+    at -= 2
+  end
+  at = 0
   while found = CONSTANT.match(mask(line), at)
     path = found[2]
     start = found.begin(2)
@@ -427,12 +502,14 @@ def types(line : String, all : Hash(String, String), imports : Hash(String, Arra
     target = ours ? nil : all[known]?
     break if at >= line.bytesize && !target
     next unless target
-    from, _, name = target.rpartition("::")
+    from, _, name = target.partition("::")
     names = imports[from]? || [] of String
-    if own.has_key?(name)
+    # `Connection::Options` dışındaki sınıfla gelir.
+    outer = name.partition("::")[0]
+    if own.has_key?(outer)
       name = "#{qualified(from)}::#{name}"
-    elsif !names.includes?(name)
-      names << name
+    elsif !names.includes?(outer)
+      names << outer
     end
     imports[from] = names
     if name != known
@@ -453,7 +530,7 @@ def absolute(line : String, all : Hash(String, String), imports : Hash(String, A
   count = 0
   while found = ABSOLUTE.match(mask(line))
     return {line, count} unless target = all[found[2]]?
-    from, _, name = target.rpartition("::")
+    from, _, name = target.partition("::")
     line = line[0...found.begin(1)] + "#{qualified(from)}::#{name}" + line[found.end(1)..-1]
     imports[from] = imports[from]? || [] of String
     count += 1

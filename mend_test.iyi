@@ -1,6 +1,6 @@
 module mend_test
 
-import mend::{answered, as_array, as_string, asking_all, asking_return, given_array, told_return, with_import, with_return}
+import mend::{yielding, answered, as_array, as_string, asking_all, asking_return, given_array, told_return, with_import, with_return}
 
 test "a char where a string is wanted" do
   assert_eq("a.includes?(\"\\n\")", as_string("a.includes?('\\n')", 1, 13))
@@ -44,4 +44,10 @@ end
 
 test "a tuple given for an array becomes one" do
   assert_eq("go(a, {\"}\", \"b\"}.to_a) == c", given_array("go(a, {\"}\", \"b\"}) == c", 1, 7))
+end
+
+test "a block overload hands the block what its twin returns" do
+  text = "pub def open(a : Int32) : Base\nend\npub def open(a : Int32, &block)\nend"
+  assert_eq("pub def open(a : Int32) : Base\nend\npub def open(a : Int32, & : Base -> R) : R forall R\nend", yielding(text, 3))
+  assert_nil(yielding("pub def go(a : Int32, &block)\nend", 1))
 end

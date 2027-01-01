@@ -2,6 +2,7 @@
 # Çevrilemeyen beklenti olduğu gibi kalır ve sayılır; derleyici de durdurur.
 module spec
 
+import shapes::{classed}
 import std/text
 import std/regex::{Regex}
 import mask::{mask}
@@ -12,10 +13,17 @@ import packages::{Names}
 import mend::{with_import}
 
 GROUP  = Regex.new("^(\\s*)(?:(?:describe|context)\\s.*\\bdo|module\\s+[A-Z][A-Za-z0-9_:]*)\\s*$")
+# `it { x.should eq 1 }`: adsız, tek satır.
+BARE   = Regex.new("^(\\s*)it \\{ (.+) \\}\\s*$")
+# `it "ad", file, line do`: iyi'de testin yeri verilmez.
+PLACED = Regex.new("\"(?:, (?:file: |line: )?(?:file|line)){1,2} do\\s*$")
+FAILED = Regex.new("^(\\s*)fail([ (])")
+TAKEN  = Regex.new("^include ([A-Z][A-Za-z0-9_]*)\\s*$")
 IT     = Regex.new("^(\\s*)it\\s.*\\bdo\\s*$")
 NEEDS  = Regex.new("^\\s*require\\s+\"(?:\\.\\.?/(?:.*/)?([^/\"]+))?")
 AFTER  = Regex.new(" ((?:if|unless) .+)$")
 RAISES = Regex.new("^(\\s*(?:[a-z_][a-z0-9_]* = )?)expect_raises(?:\\s+([A-Z][A-Za-z0-9_:]*)|\\((.+)\\))(\\s*(?:do|\\{).*)$")
+UNPAREN = Regex.new("expect_raises ([A-Z][A-Za-z0-9_:]*, .+) (do|\\{)")
 SPREAD = Regex.new("^(\\s*)([^\\s.].*)\\.should eq\\((.*)$")
 SPLIT  = Regex.new("\\n\\s*\\.should\\b")
 SHOULD = Regex.new("^(\\s*)([^\\s.].*)\\.should(_not)?[ (]")
@@ -28,6 +36,13 @@ pub struct Spec
 
   def initialize(@text : String, @tests : Int32, @left : Array(Int32))
   end
+end
+
+KIND = Regex.new("^(?:class|struct) [A-Z]")
+
+# Başka modülün makrosu testin sınıfına adıyla erişir, bunun için sınıf `pub` olmalı.
+def shown(lines : Array(String)) : Array(String)
+  lines.map { |line| KIND === line ? "pub #{line}" : line.includes?("class_") ? classed(line) : line }
 end
 
 # *reset*: projenin `Spec.before_each`i varsa her testin ilk satırı olur.
@@ -48,6 +63,10 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "import #{from}::*" if from && packages.empty?
       next
     end
+    # `include Proje`: adları zaten tek tek import edildi.
+    if (taken = TAKEN.match(masked)) && packages.any? { |one| one.types.keys.any?(&.starts_with?("#{taken[1]}::")) }
+      next
+    end
     if (group = GROUP.match(masked)) && !fixture?(code, index)
       open << group[1]
       next
@@ -58,14 +77,23 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
     end
     cut = open.size * 2
     line = line[cut..-1] if line.size >= cut && line[0, cut].blank?
+    if bare = BARE.match(line)
+      pad = bare[1]
+      tests += 1
+      body << "#{pad}test \"#{name} #{index + 1}\" do"
+      body << "#{pad}  before_each" if reset
+      body << (expectation("#{pad}  #{bare[2]}") || "#{pad}  #{bare[2]}") << "#{pad}end"
+      next
+    end
     if IT.match(masked)
       margin = line.size - line.lstrip.size
-      line = line.sub("it ", "test ")
+      line = line.sub("it ", "test ").sub(PLACED, "\" do")
       tests += 1
       body << line
       body << "#{" " * (margin + 2)}before_each" if reset
       next
     end
+    line = line.sub(UNPAREN, "expect_raises(\\1) \\2")
     if raises = RAISES.match(line)
       # Taklitte hata fırlar, değilse dönüş değeridir.
       named = rules.throws? ? "raised" : "assert_error"
@@ -92,9 +120,10 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "#{spread[1]}assert_eq(#{spread[3]}"
       next
     end
+    line = line.sub(FAILED, "\\1raise\\2") unless source.includes?("def fail")
     body << (expectation(line) || line)
   end
-  joined = body.join("\n")
+  joined = shown(body).join("\n")
   joined = exceptions(joined).text if rules.throws?
   written, _ = rewrite(joined, rules, packages)
   ["attempt", "throw"].each do |name|
@@ -132,6 +161,7 @@ def level(line : String) : Int32
   depth
 end
 
+NOTED = Regex.new("^([a-z_]+\\(.*\\)), \"[^\"]*\"$")
 PLACE = Regex.new(",\\s*file:\\s*[^ ,]+,\\s*line:\\s*[^ ,]+\\s*$")
 
 # `X.should eq(Y)` -> `assert_eq(Y, X)`. Satıra sığmayan beklentide nil.
@@ -153,6 +183,10 @@ def expectation(line : String) : String?
   end
   wanted = line[found.end - 1..-1].strip
   return nil unless balanced?(subject) && balanced?(wanted)
+  # `eq(0), "neden"`: iletisi düşer.
+  if (noted = NOTED.match(mask(wanted))) && balanced?(noted[1])
+    wanted = wanted[0...noted[1].size]
+  end
   wanted = bare(wanted)
   matcher, _, given = wanted.partition(" ")
   if (paren = wanted.index("(")) && paren < matcher.size

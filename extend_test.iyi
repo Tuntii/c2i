@@ -1,6 +1,6 @@
 module extend_test
 
-import extend::{absorbed, extended, reachable, reaches?, unwrapped, without}
+import extend::{fleshed?, stubs, carried, absorbed, extended, mixins, reachable, reaches?, rewrapped, taken_in, unwrapped, without}
 
 CONTEXT = "class HTTP::Server\n  class Context\n    KINDS = [Nil, String]\n\n    macro finished\n      alias StoreTypes = Union({{ KINDS.splat }})\n      @store : Hash(String, StoreTypes)?\n    end\n\n    # Yorum.\n    def params\n      @params ||= begin\n        Parser.new(@request)\n      end\n    end\n\n    def params? : Parser?\n      @params\n    end\n\n    def get(name : String)\n      @store.try &.[name]?\n    end\n  end\nend\n"
 
@@ -48,6 +48,20 @@ test "a missing type made in place stops there too" do
   assert_eq(["HTTP::F.new"], made.names)
 end
 
+test "an included module gets its wrapper back" do
+  given = "module k\n# ── k/begin_it.cr ──\n\nLIMIT = 1\n\n# Yorum.\nabstract def go : Int32\n\npub def twice\n  go * 2\nend\n\ndef self.x\nend\n# ── k/a.cr ──\nclass A\n  include BeginIt\nend"
+  assert_eq(["BeginIt"], mixins(given))
+  made = rewrapped(given, "BeginIt")
+  assert_includes(made, "module BeginIt\n\n  # Yorum.\n  abstract def go : Int32\n\n  def twice\n    go * 2\n  end\nend\n")
+  assert(made.partition("module BeginIt")[0].includes?("LIMIT = 1"))
+  assert_includes(made, "\n\ndef self.x\nend\n")
+  assert_eq(made, rewrapped(made, "BeginIt"))
+end
+
+test "a mixin of its own file joins its one user, ahead of it" do
+  assert_eq("module a\nimport x\nimport y\n# ── shut.cr ──\ndef z\nend\n# ── kendisi ──\nclass A\nend", taken_in("module a\nimport x\nclass A\nend", "shut", "module shut\nimport x\nimport y\ndef z\nend"))
+end
+
 test "a macro names its own inner module in full" do
   given = "module k\nmodule Hand\n  macro only(a)\n    # Hand.x\n    Hand.add({{a}})\n    K::Hand.add\n  end\n  def y\n    Hand.z\n  end\nend"
   assert_eq("module k\nmodule Hand\n  macro only(a)\n    # Hand.x\n    K::Hand.add({{a}})\n    K::Hand.add\n  end\n  def y\n    Hand.z\n  end\nend", reachable(given, "K"))
@@ -56,4 +70,26 @@ end
 test "a root module left inside does not hide the root" do
   given = "module k/a\nx = K::A.new\ny = K.go + K.away\nmodule Mine\n  z\nend\nmodule K\n  class A\n  end\nend\ndef go\nend"
   assert_eq("module k/a\nx = A.new\ny = K::A.go + K.away\nmodule Mine\n  z\nend\npub class A\nend\ndef go\nend", unwrapped(given, ["K"], "K::A"))
+end
+
+test "a macro names what it throws in full" do
+  assert_eq("macro a\n  r = Compat::Exceptions.attempt do\n  when Compat::Exceptions::Exception\n  X::Error\nend\nthrow Exception.new", carried("macro a\n  r = attempt do\n  when Exception\n  X::Error\nend\nthrow Exception.new", ["Exception"]))
+end
+
+test "a type only announced is told from one with a body" do
+  assert_eq(["A"], stubs("pub abstract class A\nend\npub class B\n  x\nend"))
+  assert(fleshed?("class A\n  x\nend", "A"))
+  assert(!fleshed?("class A\nend\nclass AB\n  x\nend", "A"))
+end
+
+test "a def called by the module's name stays out of the wrapper" do
+  made = rewrapped("module p\n\n# ── a/parser.cr ──\ndef parse(s)\nend\n\ndef other\nend\n", "Parser", ["parse"])
+  assert_includes(made, "module Parser\n\n  def other")
+  assert(!made.includes?("  def parse"))
+end
+
+test "a mixin whose every def stays out is still there to include" do
+  assert_includes(rewrapped("module p\n\n# ── a/parser.cr ──\ndef parse(s)\nend\n", "Parser", ["parse"]), "module Parser\nend")
+  made = rewrapped("module p\n\n# ── a/parser.cr ──\ndef parse(s : String, options = Options.new) : Node\nend\n", "Parser", ["parse"])
+  assert_includes(made, "pub def parse(s : String, options : Options = Options.new) : Node\n")
 end

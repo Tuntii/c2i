@@ -594,10 +594,8 @@ pub class HTTPServerResponse
   end
 
   def flush : Nil
-    if io = @output
-      io.flush
-    end
-    ship
+    # Araya giren çıkış yazdığını kendi iletir; HEAD'inki hiçbir şey göndermez.
+    (io = @output) ? io.flush : ship
   end
 
   def close : Nil
@@ -789,7 +787,7 @@ end
 def attend(g : IyiGroup, client : IyiSocket, handler : Proc(Request, IyiSocket, Response), listener : IyiSocket) : Nil
   g.spawn(unit: :same) do
     group do |own|
-      own.spawn(unit: :same) { Server.handle(client, ->(request : Request) { handler.call(request, client) }, listener, stream_bodies: true, timeout_ms: 60000, request_timeout_ms: Server::REQUEST_TIMEOUT); 0 }.value
+      own.spawn(unit: :same) { Server.handle(client, ->(request : Request) { handler.call(request, client) }, listener, stream_bodies: true, max_head: 24576, timeout_ms: 60000, request_timeout_ms: Server::REQUEST_TIMEOUT); 0 }.value
       0
     end
     0

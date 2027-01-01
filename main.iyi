@@ -5,22 +5,24 @@ import std/regex::{Regex}
 import std/file_utils::{FileUtils}
 import std/dir::{Dir}
 import std/json::{JSON}
-import mask::{source?}
+import mask::{mask, source?}
 import rules::{Rules, DEFAULT}
 import check::{scan, Report, Finding}
 import spec::{spec}
-import shapes::{shapes}
+import shapes::{literal, sampled, shapes, unleaked}
 import clash::{parted, unshadowed}
 import ecr::{with_templates}
-import bangs::{bangs, with_bangs}
+import bangs::{unbanged, bangs, with_bangs, clashing, told_apart}
+import guess::{unfolded}
 import mend::{with_import}
 import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
-import extend::{absorbed, extended, reachable, reaches?, unwrapped, without}
-import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names}
+import extend::{absorbed, extended, fleshed?, homes?, mixins, reachable, reaches?, rewrapped, stubs, taken_in, unwrapped, without}
+import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names, spaces}
 
 AGENT  = {{ read_file("rules/ajan.md") }}
 COMPAT = {{ read_file("compat/http.iyi") }}
 FORM = {{ read_file("compat/form.iyi") }}
+COMPRESS = {{ read_file("compat/compress.iyi") }}
 STATIC = {{ read_file("compat/static.iyi") }}
 SOCKETS = {{ read_file("compat/websocket.iyi") }}
 CRYSTAL = {{ read_file("compat/crystal.iyi") }}
@@ -139,18 +141,29 @@ def mutate(project : String, into : String) : Nil
     sources[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
   end
   found = bangs(sources.values)
+  twins = clashing(sources.values)
   templates = {} of String => String
   Dir.glob("#{root}**/*.ecr").each do |path|
     text = source?(path)
     templates[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
   end
   named = exports(into)
+  leaked = [] of String
+  Dir.glob("#{project.gsub("\\", "/")}/spec/**/*.cr").each do |path|
+    text = source?(path)
+    spaces(text).each { |full, kind| leaked << full if kind != "constant" && !full.includes?("::") } if text.is_a?(String)
+  end
+  sources.values.each { |text| spaces(text).each { |full, _| leaked.delete(full) } }
   iyi_files(into).each do |path|
     text = source?(path)
     next unless text.is_a?(String)
-    apart = parted(text, sources)
+    name = path.gsub("\\", "/")[into.size + 1..-1]
+    told = told_apart(text, "#{name.chomp(".iyi")}.cr", sources, twins)
+    told.unclear.each { |one| puts "elle bak, ünlemlisi ünlemsizine karışmış olabilir: #{one}" }
+    apart = parted(told.text, sources)
     apart.renamed.each { |line| puts "aynı ada inen işlev ayrıldı: #{line}" }
     fixed = with_namesakes(with_templates(with_bangs(unshadowed(apart.text, sources), found), templates), named)
+    fixed = sampled(literal(unleaked(fixed, leaked.uniq)))
     save path, fixed unless fixed == text
   end
   found.unclear.each { |line| puts "elle bak, yerinde değişiklik düşmüş olabilir: #{line}" }
@@ -215,7 +228,7 @@ def reopen(into : String, rules : Rules) : Array(String)
           texts[owner] = absorbed(texts[owner], name, texts[name])
           texts.delete(name)
           File.delete("#{root}#{name}.iyi")
-          texts.keys.each { |one| texts[one] = texts[one].gsub("import #{name}\n", "import #{owner}\n").gsub("import #{name}::", "import #{owner}::").gsub("#{qualified(name)}::", "#{qualified(owner)}::") }
+          texts.keys.each { |one| texts[one] = moved_to(texts[one], name, owner) }
           puts "#{name} -> #{owner}: birbirine muhtaç, tek modül oldu"
         else
           texts[name] = with_import(texts[name], owner)
@@ -223,8 +236,65 @@ def reopen(into : String, rules : Rules) : Array(String)
       end
     end
   end
+  forward(texts).each do |name, owner|
+    File.delete("#{root}#{name}.iyi")
+    puts "#{name} -> #{owner}: türün adı birinde, gövdesi öbüründe; tek modül oldu"
+  end
+  mix(texts).each do |name|
+    File.delete("#{root}#{name}.iyi")
+    puts "#{name}: `include` edildiği modüle katıldı"
+  end
   texts.each { |name, text| save "#{root}#{name}.iyi", reachable(text, qualified(name)) }
   left
+end
+
+# Crystal'de önden duyurulan tür iyi'de ayrı bir tür olurdu: duyuran modül, gövdenin
+# durduğu modülün başına katılır. Dönen: kalkan modül -> katıldığı.
+def forward(texts : Hash(String, String)) : Hash(String, String)
+  gone = {} of String => String
+  texts.keys.each do |name|
+    text = texts[name]
+    # Projeden bir şey isteyen modül katılırsa döngü kurulabilir.
+    next if texts.keys.any? { |one| text.includes?("import #{one}\n") || text.includes?("import #{one}::") }
+    owners = stubs(text).map { |one| texts.keys.select { |other| other != name && fleshed?(texts[other], one) } }
+    next unless owners.size > 0 && owners.all? { |one| one.size == 1 && one[0] == owners[0][0] }
+    owner = owners[0][0]
+    texts[owner] = taken_in(texts[owner].split("\n").reject { |line| line == "import #{name}" || line.starts_with?("import #{name}::") }.join("\n"), name, text)
+    texts.delete(name)
+    texts.keys.each { |one| texts[one] = moved_to(texts[one], name, owner) unless one == owner }
+    texts[owner] = texts[owner].gsub("#{qualified(name)}::", "")
+    gone[name] = owner
+  end
+  gone
+end
+
+def moved_to(text : String, name : String, owner : String) : String
+  text.gsub("import #{name}\n", "import #{owner}\n").gsub("import #{name}::", "import #{owner}::").gsub("#{qualified(name)}::", "#{qualified(owner)}::")
+end
+
+# `include` edilen modüllerin sökülmüş sarmalını geri koyar; katılıp kalkan dosyaları döner.
+# Karışım modülü `pub` olamaz, import edilemez: birden çok modül onu istiyorsa `guess` açar.
+def mix(texts : Hash(String, String)) : Array(String)
+  gone = [] of String
+  wanted = {} of String => Array(String)
+  texts.each { |name, text| mixins(text).each { |one| (wanted[one] ||= [] of String) << name } }
+  # Sarmal geri gelince `def self.parse` nesne metodu olurdu; modülün adıyla çağrılan dışarıda kalır.
+  calls = [] of String
+  texts.each_value { |text| text.scan(Regex.new("([A-Z][A-Za-z0-9_:]*\\.[a-z_][A-Za-z0-9_]*[?!]?)")) { |found| calls << found[1] } }
+  wanted.each do |one, users|
+    next if users.size > 1
+    user = users[0]
+    home = texts.keys.find { |name| name != user && homes?(name, one) && !texts[name].includes?("\n# ── ") }
+    if home && !(texts[user].includes?("module #{one}\n"))
+      next if texts.any? { |name, text| name != user && name != home && text.includes?("import #{home}") }
+      texts[user] = taken_in(texts[user].split("\n").reject { |line| line == "import #{home}" || line.starts_with?("import #{home}::") }.join("\n"), home, texts[home])
+      texts.delete(home)
+      gone << home
+    end
+    own = qualified(user)
+    texts[user] = rewrapped(texts[user], one, calls.select(&.starts_with?("#{own}.")).map { |call| call[own.size + 1..-1] }.uniq)
+  end
+  gone
 end
 
 def carry(project : String, into : String, iyi22 : String, iyi : String, annotate : Bool, rules : Rules) : Nil
@@ -244,6 +314,7 @@ def carry(project : String, into : String, iyi22 : String, iyi : String, annotat
   save File.join(into, "compat/static.iyi"), STATIC
   save File.join(into, "compat/exceptions.iyi"), THROWN if rules.throws?
   save File.join(into, "compat/form.iyi"), FORM if rules.throws?
+  save File.join(into, "compat/compress.iyi"), COMPRESS if rules.throws?
   mended = [] of String
   refused = ask(iyi, into, done.modules, mended)
   save File.join(into, "KALAN.md"), remaining(done, refused, left, mended)
@@ -255,13 +326,35 @@ def carry(project : String, into : String, iyi22 : String, iyi : String, annotat
   puts "kalan iş: #{File.join(into, "KALAN.md")}"
 end
 
-LITERAL = Regex.new("[ (]/[^ /]")
+TIMED   = Regex.new("(^|[^A-Za-z0-9_:])Time\\b")
+LITERAL = Regex.new("[ (](/[^ /]|%r[{(\\[|])")
+
+AID = Regex.new("^\\s*require\\s+\"(\\./[^\"]+)\"")
+
+# `require "./dummy_driver"`: testin yanındaki yardımcı, çağrıldığı yere bir kez yazılır.
+def with_aids(path : String, text : String, seen : Array(String)) : String
+  here = File.dirname(path).gsub("\\", "/")
+  seen << "#{here}/#{File.basename(path)}"
+  text.split("\n").map do |line|
+    found = AID.match(line)
+    next line unless found
+    wanted = "#{here}/#{found[1][2..-1].chomp(".cr")}"
+    paths = wanted.ends_with?("*") ? Dir.glob("#{wanted}.cr").sorted : ["#{wanted}.cr"]
+    paths.map do |one|
+      one = one.gsub("\\", "/")
+      next "" if seen.includes?(one) || one.ends_with?("_spec.cr")
+      aid = source?(one)
+      aid.is_a?(String) ? with_aids(one, aid, seen) : ""
+    end.join("\n")
+  end.join("\n")
+end
 
 def carry_specs(from : String, into : String, rules : Rules, given : String?) : Nil
   folder = File.directory?(from)
   paths = folder ? Dir.glob("#{from.gsub("\\", "/")}/**/*_spec.cr").sorted : [from]
   fail "#{from} altında *_spec.cr yok" if paths.empty?
-  helper = source?(File.join(folder ? from : File.dirname(from), "spec_helper.cr"))
+  aid = File.join(folder ? from : File.dirname(from), "spec_helper.cr")
+  helper = source?(aid)
   reset = helper.is_a?(String) && helper.includes?("Spec.before_each")
   project = File.dirname(folder ? from.chomp("/") : File.dirname(from))
   known = [] of Names
@@ -269,6 +362,12 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
     known << names_for_tests(File.join(project, "src"), given)
     # Testler shard'ın adını da anar: `Radix::Tree`.
     packages(project, rules).each { |name| known << names("#{project}/lib/#{name}/src", given) }
+  end
+  sources = given ? Dir.glob("#{project.gsub("\\", "/")}/src/**/*.cr").compact_map { |path| source?(path) } : [] of String
+  modules = {} of String => String
+  iyi_files(given || into).each do |path|
+    text = path.ends_with?("_test.iyi") ? nil : source?(path)
+    modules[path] = text if text.is_a?(String)
   end
   Dir.mkdir_p(into)
   # Ad çakışırsa klasörü öne yazılır: `middleware/filters_spec.cr`.
@@ -280,10 +379,17 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
     target = File.join(into, "#{name}.iyi")
     fail "#{target} var; elle yaptıkların ezilmesin diye üstüne yazılmaz" if File.exists?(target)
     # Dışa açılan yardımcı tam tip ister, dosyanın içindeki istemez.
-    source = "#{helper}\n#{source}" if given && helper.is_a?(String)
+    if given
+      seen = [] of String
+      source = "#{helper.is_a?(String) ? with_aids(aid, helper, seen) : ""}\n#{with_aids(path, source, seen)}"
+      source = unbanged(source, sources + [source])
+    end
     made = spec(name, source, rules, reset, known)
     text = with_import(made.text, "compat/crystal")
     text = with_import(text, "std/regex", "Regex") if LITERAL === text
+    text = with_import(text, "std/time", "Time") if TIMED === mask(text)
+    text = unfolded(text, modules)
+    text = "@[Unsafe(\"test `uninitialized` ile bir ad ayırıyor, okumadan önce yazıyor\")]\n#{text}" if mask(text).includes?("= uninitialized ")
     save target, text
     puts "#{name}.iyi: #{made.tests} test, elle: #{made.left.size}#{made.left.empty? ? "" : " (satır #{made.left.join(", ")})"}"
     puts "  `__DIR__` geçiyor: dosyanın yeri değişti, yolu denetle" if source.includes?("__DIR__")

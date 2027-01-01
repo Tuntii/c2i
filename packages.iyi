@@ -12,9 +12,9 @@ import mask::{mask, source?}
 import rules::{Rules}
 
 SPACE  = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(class|struct|module|enum|alias|record|annotation)\\s+([A-Z][A-Za-z0-9_:]*)")
-NAMED  = Regex.new("^(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(?:class|struct|enum|alias|record|trait)\\s+([A-Z][A-Za-z0-9_]*)")
+NAMED  = Regex.new("^(?:\\s*pub\\s+|private\\s+)?(?:abstract\\s+)?(?:class|struct|enum|alias|record|trait)\\s+([A-Z][A-Za-z0-9_]*)")
 FIXED  = Regex.new("^(\\s*)(?:pub\\s+)?([A-Z][A-Z0-9_]*)\\s*=")
-ACTION = Regex.new("^pub\\s+def\\s+(?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)")
+ACTION = Regex.new("^\\s*pub\\s+def\\s+(?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)")
 HEAD   = Regex.new("^module\\s+(\\S+)")
 
 pub class Names
@@ -126,6 +126,9 @@ pub def names(source : String, written : String) : Names
         end
       elsif (homes = types[last]?) && homes.size == 1
         names.types[full] = "#{homes[0]}::#{last}"
+      elsif !homes && kind == "record" && (outer = names.types[full.rpartition("::")[0]]?)
+        # Sınıfın içindeki `record Options`: dışındaki türle gelir.
+        names.types[full] = "#{outer}::#{last}"
       end
     end
   end

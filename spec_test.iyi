@@ -9,6 +9,10 @@ def written(source : String, reset : Bool = false) : String
   spec("a_test", source, rules, reset).text
 end
 
+test "a test class is exported, so a macro of the project can name it" do
+  assert_includes(written("class A\n  Habit.create do\n  end\nend"), "pub class A\n")
+end
+
 test "groups are flattened and examples become tests" do
   source = <<-CR
     require "./spec_helper"
@@ -80,4 +84,23 @@ end
 
 test "a module without examples is a fixture and stays" do
   assert_eq("module a_test\n\nmodule Mixed\n  def a : Int32\n    1\n  end\nend\ntest \"x\" do\nend", written("module Mixed\n  def a : Int32\n    1\n  end\nend\nmodule Kemal\n  it \"x\" do\n  end\nend"))
+end
+
+test "a nameless one-line example is a test of its own" do
+  assert_includes(written("describe A do\n  it { (a == 8).should be_true }\nend"), "test \"a_test 2\" do\n  assert((a == 8) == true)\nend")
+end
+
+test "an example told its place forgets it, and fail is a panic" do
+  made = written("def a(s, file = __FILE__, line = __LINE__)\n  it \"lexes \#{s}\", file, line do\n    fail \"no\"\n  end\nend\ndescribe A do\n  a %(\"x)\nend")
+  assert_includes(made, "  test \"lexes \#{s}\" do\n")
+  assert_includes(made, "    throw Exception.new(\"no\")\n")
+  assert_eq(2, made.split("\nend").size)
+end
+
+test "a message after the expectation goes" do
+  assert_includes(written("describe A do\n  it \"b\" do\n    w.count.should eq(0), \"not met\"\n  end\nend"), "  assert_eq(0, w.count)")
+end
+
+test "expect_raises without parentheses" do
+  assert_includes(written("describe A do\n  it \"b\" do\n    expect_raises Exception, \"no\" do\n      go\n    end\n  end\nend"), "raised(Exception, \"no\") do")
 end

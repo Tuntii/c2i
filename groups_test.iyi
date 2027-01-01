@@ -1,0 +1,13 @@
+module groups_test
+
+import groups::{grouped}
+
+test "a group inside a substitution block comes from the match" do
+  assert_eq("x.gsub(/(a)/) { |m, groups| groups[1] + m }.gsub(/b/, \"$1\")", grouped("x.gsub(/(a)/) { |m| $1 + m }.gsub(/b/, \"$1\")"))
+  assert_eq("x.sub(/(é)/) { |_, groups| \"{\#{groups[1]},$2}\" }", grouped("x.sub(/(é)/) { \"{\#{$1},$2}\" }"))
+  assert_eq("  st.gsub(/(a)/) do |s, all|\n    f([\n      1], all[1])\n  end\nend", grouped("  st.gsub(/(a)/) do |s, all|\n    f([\n      1], $1)\n  end\nend"))
+end
+
+test "a group outside a block stays for the report" do
+  assert_eq("puts $1 if x =~ /(a)/", grouped("puts $1 if x =~ /(a)/"))
+end

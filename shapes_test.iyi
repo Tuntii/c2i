@@ -1,6 +1,6 @@
 module shapes_test
 
-import shapes::{shapes}
+import shapes::{literal, sampled, shapes, unleaked}
 
 test "a mixin with a type becomes an impl after the outermost type" do
   assert_eq("class A\n  class B(T)\n    x\n  end\nend\n\nimpl Comparable for A::B(T) forall T\nend", shapes("class A\n  class B(T)\n    include Comparable(self)\n    x\n  end\nend", "1"))
@@ -52,4 +52,39 @@ end
 
 test "a macro of the module can be used from outside" do
   assert_eq("pub macro halt(env)\n  next\nend", shapes("macro halt(env)\n  next\nend", "1.0.0"))
+end
+
+test "a record at the top of a module becomes an exported struct" do
+  assert_eq("pub struct Done\n  getter rows : Int64\n  getter pair : Hash(Int32, String)\n\n  def initialize(@rows : Int64, @pair : Hash(Int32, String) = {} of Int32 => String)\n  end\nend", shapes("record Done, rows : Int64, pair : Hash(Int32, String) = {} of Int32 => String", "1"))
+end
+
+test "a class getter becomes a class variable and a def" do
+  assert_eq("class A\n  @@x : B = B.new\n\n  def self.x : B\n    @@x\n  end\nend", shapes("class A\n  class_getter x : B = B.new\nend", "1"))
+  assert_eq("@@r : B = B.new\n\npub def r : B\n  @@r\nend", shapes("class_getter r : B = B.new", "1"))
+end
+
+test "a not_nil! inside a macro condition keeps its parentheses whole" do
+  assert_eq("  @@{{ a.var }}{% if !b %}.not_nil{% end %}", shapes("  (@@{{ a.var }}{% if !b %} || raise \"nil where a value was expected\"){% end %}", "1"))
+end
+
+test "an alias made by a macro is exported" do
+  assert_includes(shapes("{% begin %}\n  alias Any = Union({{T.splat}})\n{% end %}", "1"), "  pub alias Any")
+end
+
+test "a type only the specs have leaves the signature" do
+  assert_eq("  def scalar(q : ::String, *a)\n  def id : ::Int64", unleaked("  def scalar(q : ::String, *a) : (::Int64 | ::BarValue)\n  def id : ::Int64", ["BarValue"]))
+end
+
+test "what the caller's type decides is not written from a test" do
+  assert_eq("def one(q : ::String, as type : Class)", unleaked("def one(q : ::String, as type : Class) : (::Int64 | ::Nil)", [] of String))
+end
+
+test "NamedTuple.new over lines is a literal" do
+  assert_eq("x =\n  {\n    a: 1,\n  }", literal("x =\n  NamedTuple.new(\n    a: 1,\n  )"))
+end
+
+test "a def only typeof calls samples every element" do
+  text = "a = typeof(sample(xs))\ndef sample(c)\n  c.each do |e|\n    return e\n  end\n  raise \"\"\nend"
+  assert_includes(sampled(text), "  return c.to_a[0]\n")
+  assert_eq(text + "\nsample(1)", sampled(text + "\nsample(1)"))
 end

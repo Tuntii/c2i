@@ -1,6 +1,6 @@
 module bangs_test
 
-import bangs::{bangs, with_bangs}
+import bangs::{unbanged, bangs, with_bangs, clashing, told_apart}
 
 test "a mutation migrate dropped comes back" do
   found = bangs(["def sort!\n  @xs.sort!\nend\n@xs.map! { |x| x + 1 }\nb.uniq!\na.sort!\na.sort"])
@@ -11,4 +11,29 @@ end
 
 test "a project's own name is left to migrate" do
   assert_eq("a.reverse", with_bangs("a.reverse", bangs(["def reverse!\nend\na.reverse!"])))
+end
+
+test "a test calls the project's bang method by the name it has now" do
+  assert_eq("A.check(1)\nb.sort!\nc.go_bang", unbanged("A.check!(1)\nb.sort!\nc.go!", ["def self.check!(a)\nend\ndef go!\nend\ndef go\nend"]))
+end
+
+test "a bang on a block's fresh value is not needed" do
+  assert_eq("end.uniq", with_bangs("end.uniq", bangs(["end.uniq!"])))
+end
+
+test "a project's own sort! keeps the name the rules give it" do
+  assert_eq("root.sort!", unbanged("root.sort!", ["def sort!\nend"]))
+end
+
+test "close! that calls an inherited close stays apart from it" do
+  source = "class T\n  def commit\n    close!\n  end\n\n  private def close!\n    raise E.new(\"close!\") if closed?\n    close\n  end\nend"
+  other = "class D\n  def close\n  end\nend"
+  sources = {"db/t.cr" => source, "db/d.cr" => other}
+  assert_eq(["close"], clashing(sources.values))
+  text = "module db\n# ── db\\d.cr ──\nclass D\n  def close\n  end\nend\n# ── db\\t.cr ──\nclass T\n  def commit\n    close\n  end\n\n  private def close\n    raise E.new(\"close!\") if closed?\n    close\n  end\nend"
+  made = told_apart(text, "db.cr", sources, ["close"])
+  assert_includes(made.text, "class D\n  def close\n")
+  assert_includes(made.text, "  def commit\n    close_bang\n  end\n\n  private def close_bang\n    raise E.new(\"close!\") if closed?\n    close\n")
+  assert_eq(["db/t.cr: close!"], told_apart(text + "\nclose", "db.cr", sources, ["close"]).unclear)
+  assert_eq("t.close_bang", unbanged("t.close!", sources.values))
 end

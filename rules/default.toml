@@ -44,9 +44,9 @@
 "benchmark" = "std/benchmark"
 "socket" = "std/socket"
 "openssl" = "std/tls"
-"compress/gzip" = "std/compress"
-"compress/zlib" = "std/compress"
-"compress/deflate" = "std/compress"
+"compress/gzip" = "compat/compress"
+"compress/zlib" = "compat/compress"
+"compress/deflate" = "compat/compress"
 "compress/zip" = "std/zip"
 "ecr" = "std/eiy"
 "set" = ""
@@ -80,7 +80,6 @@
 
 # Karşılığı olmayan üst sınıf -> neden. Ondan türeyen sınıf kurulduğu an bunu söyleyip durur.
 [missing]
-"HTTP::CompressHandler" = "sıkıştıran üst sınıfın karşılığı yok, önündeki vekile (nginx) bırak"
 
 # Crystal'in adı -> onu veren iyi modülü ve oradaki adı. En uzun ad kazanır.
 # Aynı ad, aynı arayüz demek değildir: farkı derleyici söyler.
@@ -94,6 +93,9 @@
 "HTML" = "std/html::HTML"
 "MIME" = "std/mime::MIME"
 "Regex" = "std/regex::Regex"
+# iyi'nin `Random`ı da PCG32: aynı tohum aynı diziyi verir.
+"Random" = "std/random::Random"
+"Random::PCG32" = "std/random::Random"
 "File" = "std/file::File"
 "Dir" = "std/dir::Dir"
 "FileUtils" = "std/file_utils::FileUtils"
@@ -101,6 +103,7 @@
 "Process" = "std/process::Process"
 "OptionParser" = "std/option_parser::OptionParser"
 "Log" = "std/log::Log"
+"Log::Metadata::Value" = "compat/crystal::LogValue"
 "UUID" = "std/uuid::UUID"
 "HTTP::Server" = "compat/http::HTTPServer"
 "HTTP::Status" = "compat/http::HTTPStatus"
@@ -112,6 +115,13 @@
 "HTTP::Server::Response" = "compat/http::HTTPServerResponse"
 "HTTP::Headers" = "compat/http::HTTPHeaders"
 "HTTP::Handler" = "compat/http::HTTPHandler"
+"HTTP::CompressHandler" = "compat/compress::HTTPCompressHandler"
+"Compress::Gzip::Reader" = "compat/compress::GzipReader"
+"Compress::Zlib::Reader" = "compat/compress::ZlibReader"
+"Compress::Deflate::Reader" = "compat/compress::DeflateReader"
+"Compress::Gzip::Writer" = "compat/compress::GzipWriter"
+"Compress::Zlib::Writer" = "compat/compress::ZlibWriter"
+"Compress::Deflate::Writer" = "compat/compress::DeflateWriter"
 "HTTP::StaticFileHandler" = "compat/static::StaticFiles"
 "HTTP::WebSocketHandler" = "compat/websocket::HTTPWebSocketHandler"
 "HTTP::Server::Response::Output" = "compat/http::HTTPOutput"
@@ -121,7 +131,8 @@
 "Char::Reader" = "compat/crystal::CharReader"
 "AtomicRef" = "compat/crystal::AtomicRef"
 "CustomIO" = "compat/crystal::CustomIO"
-"Options" = "compat/crystal::Options"
+"Enumerable" = "std/enumerable::Enumerable"
+"CommandOptions" = "compat/crystal::CommandOptions"
 "Files" = "compat/crystal::Files"
 "Escapes" = "compat/crystal::Escapes"
 "FileIO" = "std/file::FileIO"
@@ -129,6 +140,7 @@
 "Timing" = "compat/crystal::Timing"
 "Time::Span" = "std/time::Span"
 "Mutex" = "compat/crystal::Lock"
+"TimeText" = "compat/exceptions::TimeText"
 "HTTPDate" = "compat/http::HTTPDate"
 "FileType" = "compat/http::FileType"
 "IO::Memory" = "std/io::Memory"
@@ -324,7 +336,7 @@ replace = "FileType.from_filename"
 [[rule]]
 id = "file-open"
 kind = "auto"
-match = '\bFile\.(open|tempfile|tempname)\b'
+match = '\bFile\.(open|tempfile|tempname|touch)\b'
 why = "iyi'ninki `IO` ya da yol döndürür, Crystal'inki açık dosya"
 replace = "Files.$1"
 
@@ -409,9 +421,16 @@ replace = "Log.for(\"app\")"
 [[rule]]
 id = "without"
 kind = "auto"
-match = '\bflag\?\(:without_(openssl|zlib)\)'
-why = "uyum paketinde TLS ve sıkıştırma yazarı yok, onsuz dal seçilir"
+match = '\bflag\?\(:without_openssl\)'
+why = "uyum paketinde TLS yok, onsuz dal seçilir"
 replace = "true"
+
+[[rule]]
+id = "with-zlib"
+kind = "auto"
+match = '\bflag\?\(:without_zlib\)'
+why = "sıkıştırma `compat/compress`te var"
+replace = "false"
 
 [[rule]]
 id = "websocket-version"
@@ -439,7 +458,42 @@ id = "option-parser"
 kind = "auto"
 match = '\bOptionParser\.parse\b'
 why = "sınıf metodu yok"
-replace = "Options.parse"
+replace = "CommandOptions.parse"
+
+[[rule]]
+id = "select-timeout"
+kind = "auto"
+match = '^(\s*when timeout\()(.+)(\))\s*$'
+why = "`select`in `timeout`u milisaniye ister"
+replace = "$1($2).total_milliseconds.to_i$3"
+
+[[rule]]
+id = "uri-encode"
+kind = "auto"
+match = '\bURI\.encode(\(.*\) (?:do|\{) ?\|)'
+why = "iyi'ninki blok ve `io` almaz"
+replace = "Escapes.encode$1"
+
+[[rule]]
+id = "last-at"
+kind = "auto"
+match = '\.rindex!\('
+why = "`!` iyi'de adın parçası olamaz"
+replace = ".last_at("
+
+[[rule]]
+id = "first-at"
+kind = "auto"
+match = '\.index!\('
+why = "`!` iyi'de adın parçası olamaz"
+replace = ".first_at("
+
+[[rule]]
+id = "enumerable-or-nil"
+kind = "auto"
+match = ' : Enumerable(?:\([^()]*\))?\?( = |,|\))'
+why = "trait birleşimde tip olamaz; kısıt düşer, verileni derleyici yine denetler"
+replace = "$1"
 
 [[rule]]
 id = "enumerable"
@@ -538,3 +592,53 @@ kind = "manual"
 match = '\}\.to_json\b'
 why = "`{ad: x}` JSON'a yazılamaz"
 do = "`compat/http`teki `json_text(...)` ya da `derive serializable`lı struct"
+
+[[rule]]
+id = "char-zero"
+kind = "auto"
+match = '\bChar::ZERO\b'
+why = "`Char::ZERO` yok"
+replace = ''''\0''''
+
+[[rule]]
+id = "log-emit"
+kind = "auto"
+match = '^(\s*)([A-Za-z_.:]+)\.(trace|debug|info|notice|warn|error|fatal) &\.emit\((.+)\)\s*$'
+why = "iyi'nin günlüğü veriyi çağrının kendisinde alır"
+replace = '$1$2.$3($4) if $2.$3?'
+
+[[rule]]
+id = "range-new"
+kind = "auto"
+match = '\bRange\.new\(((?:[^,()]|\([^()]*\))+), ((?:[^,()]|\([^()]*\))+)\)'
+why = "iyi'nin `Range.new`u üçüncü parametreyi de ister"
+replace = '($1..$2)'
+
+[[rule]]
+id = "letter-range"
+kind = "auto"
+match = '\("( )"\.\."( )"\)\.to_a\b'
+why = "iyi'de metin aralığı gezilmez, harf aralığı gezilir"
+replace = """('$1'..'$2').to_a.map(&.to_s)"""
+
+[[rule]]
+id = "time-parse"
+kind = "auto"
+match = '\bTime\.(parse|parse_utc|parse_local)\('
+why = "iyi'nin `Time.parse`ı hatayı döndürür, fırlatmaz"
+replace = "TimeText.$1("
+
+[[rule]]
+id = "split-empty"
+kind = "auto"
+match = '\.split\(//\)'
+why = "iyi'nin `split`i desen almaz"
+replace = ".chars.map(&.to_s)"
+
+# `sleep` kuralından sonra durmalı: o, sayıyı saniye sanır.
+[[rule]]
+id = "fiber-yield"
+kind = "auto"
+match = '\bFiber\.yield\b'
+why = "iyi'de `Fiber` yok; sırayı başka göreve vermek `sleep(0)`"
+replace = "sleep(0)"

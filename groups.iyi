@@ -1,0 +1,65 @@
+# Crystal'in `$1`i iyi'de yok. `gsub`/`sub` bloğunda eşleşme ikinci parametredir:
+# `gsub(/(a)/) { |m| $1 }` -> `gsub(/(a)/) { |m, groups| groups[1] }`.
+module groups
+
+import std/text
+import std/regex::{Regex}
+import mask::{mask}
+
+GROUP = Regex.new("\\$([1-9])")
+BLOCK = Regex.new("\\b(?:gsub|sub)\\(.*?\\) (\\{|do)( \\|([^|]*)\\|)?")
+
+pub def grouped(text : String) : String
+  return text unless GROUP === text
+  at = 0
+  while found = BLOCK.match(code = mask(text), at)
+    at = found.begin(1)
+    brace = found[1] == "{"
+    stop = brace ? closing(code, at) : ending(text, code, at)
+    next if stop.nil? || !(GROUP === code[at...stop])
+    names = (found[3]? || "").split(",").map(&.strip).reject(&.empty?)
+    names << "_" if names.empty?
+    names << "groups" if names.size == 1
+    body = text[at + (brace ? 1 : 2) + (found[2]? || "").size...stop]
+    put = "#{found[1]} |#{names.join(", ")}|#{used(body, names[1])}"
+    text = "#{text[0...at]}#{put}#{text[stop..-1]}"
+  end
+  text
+end
+
+# Dizenin kendi içindeki `$1` düz metindir, `#{$1}` değil: maskede görünen değişir.
+def used(body : String, name : String) : String
+  at = 0
+  while found = GROUP.match(mask(body), at)
+    put = "#{name}[#{found[1]}]"
+    body = "#{body[0...found.begin]}#{put}#{body[found.begin + 2..-1]}"
+    at = found.begin + put.size
+    break if at >= body.bytesize
+  end
+  body
+end
+
+def closing(code : String, from : Int32) : Int32?
+  depth = 0
+  at = from
+  while at < code.size
+    depth += 1 if code[at] == '{'
+    depth -= 1 if code[at] == '}'
+    return at if depth == 0
+    at += 1
+  end
+  nil
+end
+
+# `do`nun `end`i: aynı girintideki ilk `end`.
+def ending(text : String, code : String, from : Int32) : Int32?
+  rows = text[0...from].split("\n")
+  row = rows[-1]
+  pad = row.size - row.lstrip.size
+  at = from
+  code[from..-1].split("\n").each_with_index do |line, index|
+    return at + pad if index > 0 && line.rstrip.starts_with?("#{" " * pad}end")
+    at += line.size + 1
+  end
+  nil
+end

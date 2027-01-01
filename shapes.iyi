@@ -28,6 +28,9 @@ EQUAL   = Regex.new("^(\\s*)def_equals_and_hash\\s+(.+?)\\s*$")
 SEEN    = Regex.new("([(,]\\s*[a-z_][A-Za-z0-9_]* : )::(?:String::Builder|IO::Memory)([,)])")
 SUNK    = Regex.new("(\\)) : \\(?(?:::[A-Za-z:]+ \\| )*::(?:String::Builder|IO::Memory)(?: \\| ::Nil)?\\)?$")
 WRITES  = Regex.new("^(\\s*)def\\s+(to_s|inspect)\\(([a-z_]+)\\s*:\\s*IO\\).*$")
+# `migrate`, `@@x{% if y %}.not_nil!{% end %}`in parantezini makronun dışında açıp içinde kapatır.
+SPLIT   = Regex.new("\\(((?:[^(){}]|\\{\\{[^}]*\\}\\})*)(\\{% (?:if|unless) [^%]*%\\}) \\|\\| raise \"nil where a value was expected\"\\)")
+CLASSED = Regex.new("^(\\s*)class_(getter|property) ([a-z_][a-z0-9_]*) : ([^={]+?)( = .+)?$")
 SHARED  = Regex.new("^class_getter[ (]([a-z_][a-z0-9_]*)\\)?\\s*(?::\\s*[^{]+)?\\{\\s*(([A-Z][A-Za-z0-9_:]*)\\.new.*?)\\s*\\}\\s*$")
 VERSION = Regex.new("\\{\\{\\s*`shards version[^`]*`[^}]*\\}\\}")
 
@@ -41,9 +44,94 @@ struct Type
   end
 end
 
+RECORD  = Regex.new("^record ([A-Z][A-Za-z0-9_]*), ([^#]*[^,\\s#])\\s*$")
+
+# `record`a `pub` yazılamaz, başka modül de onu göremez: struct olarak açılır.
+# shortcut: `copy_with` ve alt satıra taşan `record` çevrilmez, gören olursa eklenir.
+def recorded(line : String) : String
+  found = RECORD.match(line)
+  return line unless found && !found[2].ends_with?(" do")
+  fields = [""]
+  depth = 0
+  found[2].each_char do |c|
+    depth += 1 if c == '(' || c == '[' || c == '{'
+    depth -= 1 if c == ')' || c == ']' || c == '}'
+    c == ',' && depth == 0 ? fields << "" : (fields[-1] += c.to_s)
+  end
+  fields = fields.map(&.strip)
+  return line unless fields.all? { |one| one.includes?(" : ") }
+  getters = fields.map { |one| "  getter #{one.partition(" = ")[0]}" }
+  "pub struct #{found[1]}\n#{getters.join("\n")}\n\n  def initialize(#{fields.map { |one| "@#{one}" }.join(", ")})\n  end\nend"
+end
+
+# iyi'de `class_getter` yok: `@@ad` ve onu veren def olarak açılır.
+pub def classed(line : String) : String
+  found = CLASSED.match(line)
+  return line unless found
+  pad, name, type = found[1], found[3], found[4].strip
+  head = pad.empty? ? "pub def " : "#{pad}def self."
+  made = "#{pad}@@#{name} : #{type}#{found[5]?}\n\n#{head}#{name} : #{type}\n#{pad}  @@#{name}\n#{pad}end"
+  return made if found[2] == "getter"
+  "#{made}\n\n#{head}#{name}=(value : #{type})\n#{pad}  @@#{name} = value\n#{pad}end"
+end
+
+# `NamedTuple.new(` ... `)`: iyi'de yalnız harfi var. Makronun içinde de geçer, orada yalnız girinti güvenilir.
+pub def literal(text : String) : String
+  return text unless text.includes?("NamedTuple.new(\n")
+  lines = text.split("\n")
+  lines.each_with_index do |line, top|
+    next unless line.ends_with?("NamedTuple.new(")
+    pad = line.size - line.lstrip.size
+    stop = top + 1
+    while stop < lines.size && (lines[stop].strip.empty? || lines[stop].size - lines[stop].lstrip.size > pad)
+      stop += 1
+    end
+    next unless stop < lines.size && lines[stop].strip == ")"
+    lines[top] = "#{line[0, line.size - 15]}{"
+    lines[stop] = "#{" " * pad}}"
+  end
+  lines.join("\n")
+end
+
+SAMPLED = Regex.new("typeof\\(([a-z_][a-z0-9_]*)\\(")
+FIRST   = Regex.new("^(\\s*)(.+)\\.each do \\|([a-z_]+)\\|$")
+
+# Yalnız `typeof` içinde çağrılan örnek def'i: `each`in ilk `return`ü iyi'de demetin yalnız ilk
+# elemanının tipini verir, `to_a[0]` hepsininkini.
+pub def sampled(text : String) : String
+  names = text.scan(SAMPLED).map { |found| found[1] }.uniq.reject { |name| text.scan(Regex.new("(^|[^(a-z0-9_.])#{name}\\(")).size > 1 }
+  return text if names.empty?
+  lines = text.split("\n")
+  lines.each_with_index do |line, at|
+    next unless (found = FIRST.match(line)) && (lines[at + 1]? || "").strip == "return #{found[3]}" && lines[at + 2]? == "#{found[1]}end"
+    top = at
+    while top > 0 && !lines[top].lstrip.includes?("def ")
+      top -= 1
+    end
+    next unless names.any? { |name| lines[top].includes?("def self.#{name}(") || lines[top].includes?("def #{name}(") }
+    lines[at] = "#{found[1]}return #{found[2]}.to_a[0]"
+    lines[at + 1] = ""
+    lines[at + 2] = ""
+  end
+  lines.join("\n")
+end
+
+PICKED = Regex.new(" : (?:Tuple|NamedTuple|Class)\\b")
+GIVEN = Regex.new("^(\\s*(?:[a-z]+ )*def (?:self\\.)?[a-z_][A-Za-z0-9_]*[?!]?(?:\\(.*\\))?) : (.+)$")
+
+# `migrate --annotate` testte gördüğü türü imzaya yazar: `: ::DummyDriver`. Projede olmayan türün dönüş tipi düşer.
+pub def unleaked(text : String, names : Array(String)) : String
+  # `as type : Class`: dönen tip çağıranın verdiğidir, testte görülen değil.
+  text = text.split("\n").map { |line| (found = GIVEN.match(line)) && found[2].includes?("::") && PICKED === found[1] ? found[1] : line }.join("\n")
+  return text if names.empty?
+  leaked = Regex.new("(^|[^A-Za-z0-9_:])::(#{names.join("|")})\\b")
+  return text unless leaked === text
+  text.split("\n").map { |line| (found = GIVEN.match(line)) && leaked === found[2] ? found[1] : line }.join("\n")
+end
+
 pub def shapes(text : String, version : String) : String
   text = text.gsub(VERSION, version.inspect) if VERSION === text
-  lines = text.split("\n").map do |line|
+  lines = text.split("\n").map { |line| classed(recorded(line)).gsub(SPLIT, "\\1\\2.not_nil") }.join("\n").split("\n").map do |line|
     next line unless line.lstrip.starts_with?("def ") || line.lstrip.starts_with?("pub def ") || line.lstrip.starts_with?("private def ")
     wide = line.gsub(SEEN, "\\1IO\\2")
     # Yazdığı `IO`yu döndürüyorsa dönen değer artık o tek tip değildir; `to_s(io)`nunki kullanılmaz.
@@ -63,10 +151,13 @@ pub def shapes(text : String, version : String) : String
     # Crystal'in `protected`ı aynı ad alanına açıktır; ad alanı artık birkaç modül.
     line = line.sub("protected ", "") if code.lstrip.starts_with?("protected ")
     line = "pub #{line}" if depth == 0 && (FIXED === code || TYPED === code || code.starts_with?("macro "))
+    # `{% begin %}` içindeki `alias Any = Union({{...}})`.
+    line = line.sub("alias ", "pub alias ") if open.empty? && code.lstrip.starts_with?("alias ") && index > 0 && codes[index - 1].starts_with?("{% begin %}")
     # Modülün kendi def'i Crystal'de her yerden çağrılır; `{% for %}` içindeki de.
     if (head = LEVEL.match(code)) && open.empty? && (depth == 0 || looped?(codes, index, depth))
       line = "#{head[1]}#{line.starts_with?("pub ") ? "" : "pub "}#{guessed(line[depth..-1])}"
-      line += " : Nil" if depth > 0 && !(RESULT === code)
+      # İmza alt satırda kapanıyorsa tip burada yazılamaz.
+      line += " : Nil" if depth > 0 && !(RESULT === code) && code.count('(') == code.count(')')
     end
     if order = ORDER.match(code)
       line = "#{order[1]} : Int32"
