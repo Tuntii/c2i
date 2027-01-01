@@ -1,6 +1,6 @@
 module exceptions_test
 
-import exceptions::{exceptions}
+import exceptions::{captured, exceptions}
 
 def made(text : String) : String
   exceptions(text).text
@@ -112,4 +112,9 @@ test "a begin with rescue and ensure at the end of a def" do
   text = made("def go\n  tx = open\n  begin\n    tx.run\n  rescue e\n    drop e\n  ensure\n    tx.close\n  end\nend")
   assert_includes(text, "  defer tx.close\n  begin\n    rescued2 = attempt do\n      tx.run")
   assert(!text.includes?("ensure"))
+end
+
+test "a block given another block's value takes the type that block declares" do
+  text = "def tx(& : Transaction -> T) : T? forall T\nend\n\ndef go(&)\n  using do |cnn|\n    cnn.tx do |t|\n      yield t\n    end\n  end\nend"
+  assert_includes(captured(text, 7) || "", "def go(&block : Transaction -> R) forall R\n  using do |cnn|\n    cnn.tx do |t|\n      block.call(t)")
 end

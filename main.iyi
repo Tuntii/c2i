@@ -9,7 +9,7 @@ import mask::{mask, source?}
 import rules::{Rules, DEFAULT}
 import check::{scan, Report, Finding}
 import spec::{spec}
-import shapes::{shapes, unleaked}
+import shapes::{literal, sampled, shapes, unleaked}
 import clash::{parted, unshadowed}
 import ecr::{with_templates}
 import bangs::{unbanged, bangs, with_bangs}
@@ -158,7 +158,7 @@ def mutate(project : String, into : String) : Nil
     apart = parted(text, sources)
     apart.renamed.each { |line| puts "aynı ada inen işlev ayrıldı: #{line}" }
     fixed = with_namesakes(with_templates(with_bangs(unshadowed(apart.text, sources), found), templates), named)
-    fixed = unleaked(fixed, leaked.uniq)
+    fixed = sampled(literal(unleaked(fixed, leaked.uniq)))
     save path, fixed unless fixed == text
   end
   found.unclear.each { |line| puts "elle bak, yerinde değişiklik düşmüş olabilir: #{line}" }
@@ -273,6 +273,9 @@ def mix(texts : Hash(String, String)) : Array(String)
   gone = [] of String
   wanted = {} of String => Array(String)
   texts.each { |name, text| mixins(text).each { |one| (wanted[one] ||= [] of String) << name } }
+  # Sarmal geri gelince `def self.parse` nesne metodu olurdu; modülün adıyla çağrılan dışarıda kalır.
+  calls = [] of String
+  texts.each_value { |text| text.scan(Regex.new("([A-Z][A-Za-z0-9_:]*\\.[a-z_][A-Za-z0-9_]*[?!]?)")) { |found| calls << found[1] } }
   wanted.each do |one, users|
     next if users.size > 1
     user = users[0]
@@ -283,7 +286,8 @@ def mix(texts : Hash(String, String)) : Array(String)
       texts.delete(home)
       gone << home
     end
-    texts[user] = rewrapped(texts[user], one)
+    own = qualified(user)
+    texts[user] = rewrapped(texts[user], one, calls.select(&.starts_with?("#{own}.")).map { |call| call[own.size + 1..-1] }.uniq)
   end
   gone
 end

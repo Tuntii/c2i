@@ -81,3 +81,9 @@ test "a type only announced is told from one with a body" do
   assert(fleshed?("class A\n  x\nend", "A"))
   assert(!fleshed?("class A\nend\nclass AB\n  x\nend", "A"))
 end
+
+test "a def called by the module's name stays out of the wrapper" do
+  made = rewrapped("module p\n\n# ── a/parser.cr ──\ndef parse(s)\nend\n\ndef other\nend\n", "Parser", ["parse"])
+  assert_includes(made, "module Parser\n\n  def other")
+  assert(!made.includes?("  def parse"))
+end

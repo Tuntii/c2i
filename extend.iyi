@@ -392,7 +392,8 @@ end
 # `migrate`, dosyanın tek içeriği olan `module X`in sarmalını söker; `include X` boşa düşer.
 # *text*'te `X`in bölümündeki üyeler yeniden sarılır. Sabitler ve türler dışarıda kalır:
 # başkaları onları artık kısa adıyla anıyor.
-pub def rewrapped(text : String, name : String) : String
+# *kept*: modülün adıyla çağrılan def'ler, sarmala girmez.
+pub def rewrapped(text : String, name : String, kept : Array(String) = [] of String) : String
   lines = text.split("\n")
   return text if lines.any? { |line| line.lstrip == "module #{name}" }
   from = lines.index { |line| line.starts_with?("# ── ") && homes?(line.partition("# ── ")[2].split(" ")[0], name) }
@@ -405,7 +406,7 @@ pub def rewrapped(text : String, name : String) : String
   inside = [] of String
   chunks(lines[from + 1...stop]).each do |chunk|
     head = chunk.find { |line| !remark?(line) } || ""
-    if member?(head)
+    if member?(head) && !kept.any? { |one| Regex.new("^(?:pub )?def (?:self\\.)?#{Regex.escape(one)}([ (:]|$)") === head }
       chunk.each { |line| inside << (line.empty? ? "" : "  #{line.starts_with?("pub ") ? line[4..-1] : line}") }
     else
       chunk.each { |line| outside << line }

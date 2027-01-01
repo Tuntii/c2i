@@ -206,6 +206,12 @@ def capturing(lines : Array(String), codes : Array(String), at : Int32) : Array(
     return nil unless called.size == 1 && !called[0].empty?
     typed = Regex.new("^\\s*(?:pub |private |protected |abstract )*def #{called[0]} : ([A-Z][A-Za-z0-9_:]*)\\s*$")
     types = codes.compact_map { |code| (found = typed.match(code)) ? found[1] : nil }.uniq
+    # `cnn.transaction do |tx|`: `def transaction(& : Transaction -> T)` söyler.
+    binds = Regex.new("\\.([a-z_][A-Za-z0-9_]*[?!]?)(?:\\([^()]*\\))? (?:do|\\{) ?\\|#{called[0]}\\|")
+    if outer = body.compact_map { |code| (found = binds.match(code)) ? found[1] : nil }.first?
+      taken = Regex.new("^\\s*(?:pub |private |protected )*def #{Regex.escape(outer)}\\b.*&[a-z_]* : ([A-Z][A-Za-z0-9_:]+) ->")
+      types = codes.compact_map { |code| (found = taken.match(code)) ? found[1] : nil }.uniq
+    end
     return nil unless types.size == 1
     given = "#{types[0]} "
   end

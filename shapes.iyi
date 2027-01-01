@@ -75,10 +75,54 @@ pub def classed(line : String) : String
   "#{made}\n\n#{head}#{name}=(value : #{type})\n#{pad}  @@#{name} = value\n#{pad}end"
 end
 
+# `NamedTuple.new(` ... `)`: iyi'de yalnız harfi var. Makronun içinde de geçer, orada yalnız girinti güvenilir.
+pub def literal(text : String) : String
+  return text unless text.includes?("NamedTuple.new(\n")
+  lines = text.split("\n")
+  lines.each_with_index do |line, top|
+    next unless line.ends_with?("NamedTuple.new(")
+    pad = line.size - line.lstrip.size
+    stop = top + 1
+    while stop < lines.size && (lines[stop].strip.empty? || lines[stop].size - lines[stop].lstrip.size > pad)
+      stop += 1
+    end
+    next unless stop < lines.size && lines[stop].strip == ")"
+    lines[top] = "#{line[0, line.size - 15]}{"
+    lines[stop] = "#{" " * pad}}"
+  end
+  lines.join("\n")
+end
+
+SAMPLED = Regex.new("typeof\\(([a-z_][a-z0-9_]*)\\(")
+FIRST   = Regex.new("^(\\s*)(.+)\\.each do \\|([a-z_]+)\\|$")
+
+# Yalnız `typeof` içinde çağrılan örnek def'i: `each`in ilk `return`ü iyi'de demetin yalnız ilk
+# elemanının tipini verir, `to_a[0]` hepsininkini.
+pub def sampled(text : String) : String
+  names = text.scan(SAMPLED).map { |found| found[1] }.uniq.reject { |name| text.scan(Regex.new("(^|[^(a-z0-9_.])#{name}\\(")).size > 1 }
+  return text if names.empty?
+  lines = text.split("\n")
+  lines.each_with_index do |line, at|
+    next unless (found = FIRST.match(line)) && (lines[at + 1]? || "").strip == "return #{found[3]}" && lines[at + 2]? == "#{found[1]}end"
+    top = at
+    while top > 0 && !lines[top].lstrip.includes?("def ")
+      top -= 1
+    end
+    next unless names.any? { |name| lines[top].includes?("def self.#{name}(") || lines[top].includes?("def #{name}(") }
+    lines[at] = "#{found[1]}return #{found[2]}.to_a[0]"
+    lines[at + 1] = ""
+    lines[at + 2] = ""
+  end
+  lines.join("\n")
+end
+
+PICKED = Regex.new(" : (?:Tuple|NamedTuple|Class)\\b")
 GIVEN = Regex.new("^(\\s*(?:[a-z]+ )*def (?:self\\.)?[a-z_][A-Za-z0-9_]*[?!]?(?:\\(.*\\))?) : (.+)$")
 
 # `migrate --annotate` testte gördüğü türü imzaya yazar: `: ::DummyDriver`. Projede olmayan türün dönüş tipi düşer.
 pub def unleaked(text : String, names : Array(String)) : String
+  # `as type : Class`: dönen tip çağıranın verdiğidir, testte görülen değil.
+  text = text.split("\n").map { |line| (found = GIVEN.match(line)) && found[2].includes?("::") && PICKED === found[1] ? found[1] : line }.join("\n")
   return text if names.empty?
   leaked = Regex.new("(^|[^A-Za-z0-9_:])::(#{names.join("|")})\\b")
   return text unless leaked === text

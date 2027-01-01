@@ -1,6 +1,6 @@
 module shapes_test
 
-import shapes::{shapes, unleaked}
+import shapes::{literal, sampled, shapes, unleaked}
 
 test "a mixin with a type becomes an impl after the outermost type" do
   assert_eq("class A\n  class B(T)\n    x\n  end\nend\n\nimpl Comparable for A::B(T) forall T\nend", shapes("class A\n  class B(T)\n    include Comparable(self)\n    x\n  end\nend", "1"))
@@ -73,4 +73,18 @@ end
 
 test "a type only the specs have leaves the signature" do
   assert_eq("  def scalar(q : ::String, *a)\n  def id : ::Int64", unleaked("  def scalar(q : ::String, *a) : (::Int64 | ::BarValue)\n  def id : ::Int64", ["BarValue"]))
+end
+
+test "what the caller's type decides is not written from a test" do
+  assert_eq("def one(q : ::String, as type : Class)", unleaked("def one(q : ::String, as type : Class) : (::Int64 | ::Nil)", [] of String))
+end
+
+test "NamedTuple.new over lines is a literal" do
+  assert_eq("x =\n  {\n    a: 1,\n  }", literal("x =\n  NamedTuple.new(\n    a: 1,\n  )"))
+end
+
+test "a def only typeof calls samples every element" do
+  text = "a = typeof(sample(xs))\ndef sample(c)\n  c.each do |e|\n    return e\n  end\n  raise \"\"\nend"
+  assert_includes(sampled(text), "  return c.to_a[0]\n")
+  assert_eq(text + "\nsample(1)", sampled(text + "\nsample(1)"))
 end
