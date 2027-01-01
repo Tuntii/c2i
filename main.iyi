@@ -379,6 +379,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
     text = with_import(text, "std/regex", "Regex") if LITERAL === text
     text = with_import(text, "std/time", "Time") if TIMED === mask(text)
     text = unfolded(text, modules)
+    text = "@[Unsafe(\"test `uninitialized` ile bir ad ayırıyor, okumadan önce yazıyor\")]\n#{text}" if mask(text).includes?("= uninitialized ")
     save target, text
     puts "#{name}.iyi: #{made.tests} test, elle: #{made.left.size}#{made.left.empty? ? "" : " (satır #{made.left.join(", ")})"}"
     puts "  `__DIR__` geçiyor: dosyanın yeri değişti, yolu denetle" if source.includes?("__DIR__")

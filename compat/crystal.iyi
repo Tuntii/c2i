@@ -418,6 +418,10 @@ pub trait CrystalText
     to_i
   end
 
+  def to_f64 : Float64
+    to_f
+  end
+
   # `rindex!`, `index!`
   def last_at(wanted : Char | String) : Int32
     rindex(wanted) || raise "nil where a value was expected"

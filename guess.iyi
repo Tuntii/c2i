@@ -34,6 +34,7 @@ YIELDS    = Regex.new("^expected block to return String, not ")
 UNREAD    = Regex.new("^can't resolve (?:return )?type ((?:[A-Z][A-Za-z0-9_]*::)+([A-Z][A-Za-z0-9_]*))")
 BASED     = Regex.new("^wrong number of arguments for 'U?Int[0-9]+#to_s' \\(given 2")
 INTO_IO   = Regex.new("([a-z_@][A-Za-z0-9_.]*)\\.to_s\\(([0-9]+), ([a-z_][a-z0-9_]*)\\)")
+DEFINED   = Regex.new("^\\s*(?:[a-z]+ )*def .* : ([A-Z][A-Za-z0-9_:]*)$")
 LEAVING   = Regex.new("^(\\s*)return (.+)$")
 UNMIXED   = Regex.new("^can't use (?:[A-Za-z0-9_]+::)*([A-Z][A-Za-z0-9_]*) in unions yet")
 OPERAND   = Regex.new("^@?[A-Za-z0-9_.]+")
@@ -96,6 +97,22 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
   if (found = UNREAD.match(message)) && declares?(text, found[2])
     short = text.split("\n").map { |one| one.lstrip.starts_with?("#") ? one : one.gsub(Regex.new("(^|[^A-Za-z0-9_:])(?:::)?#{found[1]}\\b"), "\\1#{found[2]}") }.join("\n")
     made << Guess.new(name, short, "`#{found[1]}` kısa adıyla yazıldı")
+  end
+  # Gövdesi yalnız uygulaması olmayan bir `abstract def` çağırıyor: tip, def'in dönüş tipidir.
+  if message.starts_with?("can't infer block return type") && row.strip.ends_with?("= attempt do")
+    pad = " " * (row.size - row.lstrip.size)
+    stop = line
+    while stop < lines.size && lines[stop] != "#{pad}end"
+      stop += 1
+    end
+    top = line - 1
+    while top > 0 && !(DEFINED === lines[top])
+      top -= 1
+    end
+    last = stop - 1
+    if stop < lines.size && (head = DEFINED.match(lines[top])) && lines[last].size - lines[last].lstrip.size == pad.size + 2 && !lines[last].strip.starts_with?("end")
+      made << Guess.new(name, with_line(text, last + 1, "#{pad}  (#{lines[last].strip}).as(#{head[1]})"), "bloğun tipi def'in dönüş tipinden yazıldı")
+    end
   end
   # Blok artık bir değer: sonundaki `return`, `next` olur.
   if message.starts_with?("can't return from captured block") && (found = LEAVING.match(row))

@@ -377,7 +377,15 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
     end
     return made + lines[bottom..-1]
   end
-  return nil if !is_def && last
+  if (finish = last) && !is_def
+    # `begin` def'in son işiyse `ensure` def'ten çıkarken koşar; kalan `rescue` sonraki turda çevrilir.
+    return nil unless opener == "begin" && ends_def?(codes, top, bottom, depth)
+    stop = opening + 1
+    while !(indent(codes[stop]) == depth && codes[stop].strip == "ensure")
+      stop += 1
+    end
+    return lines[0...top] + deferred(finish, pad.chomp("  "), number) + lines[top...stop] + lines[bottom..-1]
+  end
 
   name = "rescued#{number}"
   # Gövde yalnız sonunda dönüyorsa dönüş `else` dalına geçer.

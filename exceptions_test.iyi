@@ -107,3 +107,9 @@ test "a typed block already called, and a body that cannot move, ends" do
   given = "def go(x, & : Tx -> T) : T forall T\n  3.times do\n    begin\n      super\n    rescue e\n      drop e\n    end\n  end\nend"
   assert_eq(given, made(given))
 end
+
+test "a begin with rescue and ensure at the end of a def" do
+  text = made("def go\n  tx = open\n  begin\n    tx.run\n  rescue e\n    drop e\n  ensure\n    tx.close\n  end\nend")
+  assert_includes(text, "  defer tx.close\n  begin\n    rescued2 = attempt do\n      tx.run")
+  assert(!text.includes?("ensure"))
+end

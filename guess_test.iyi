@@ -97,3 +97,8 @@ test "a test that includes a mixin gets its body" do
   assert_includes(made, "class A\n  def shut? : Bool\n    true\n  end\nend")
   assert_includes(made, "import std/time::{Time}")
 end
+
+test "a block whose type nothing says takes the def's" do
+  text = "def go(args) : ResultSet\n  rescued1 = attempt do\n    perform(args)\n  end\nend"
+  assert_includes(guesses({"a" => text}, "a", "can't infer block return type, try to cast", 2, 14)[0].text, "    (perform(args)).as(ResultSet)\n")
+end
