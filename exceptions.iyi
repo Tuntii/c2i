@@ -25,6 +25,7 @@ BARRED  = Regex.new("(^|[^A-Za-z0-9_.:@])(?:yield|super|previous_def)\\b")
 LOOPS   = Regex.new("^\\s*(?:next|break)\\b")
 
 # İyi'nin kendi kütüphanesinin panic'i de yakalansın diye `Foreign` eklenen türler.
+AFTER   = Regex.new("\\S( ensure )\\S")
 LIBRARY = ["IO::", "File::", "JSON::", "YAML::", "HTTP::FormData::", "MIME::", "URI::", "Time::", "Socket::",
            "ArgumentError", "IndexError", "KeyError", "OverflowError", "TypeCastError"]
 
@@ -69,7 +70,13 @@ pub def exceptions(text : String) : Rewritten
   codes = mask(lines.join("\n")).split("\n")
   body = [] of String
   lines.each_with_index do |line, index|
-    if trailing = trailer(line, codes[index], number)
+    after = AFTER.match(codes[index])
+    if after && ends_def?(codes, index, index, indent(line))
+      # `yield rs ensure rs.close`, def'in son satırı.
+      at = after.begin(1)
+      body << "#{" " * indent(line)}defer #{line[at + 8..-1].strip}" << line[0...at]
+      edits += 1
+    elsif trailing = trailer(line, codes[index], number)
       number += 1
       edits += 1
       trailing.each { |one| body << one }
@@ -135,6 +142,35 @@ def trailer(line : String, code : String, number : Int32) : Array(String)?
   made << (LEAVES === found[4] ? "#{pad}#{other} if #{name}.is_a?(Exception)" : "#{pad}#{name} = #{other} if #{name}.is_a?(Exception)")
   made << "#{pad}#{name}" unless found[2]?
   made
+end
+
+# `ensure`nin satırları `defer` olarak; birden çok satır bir bloğa girer.
+def deferred(finish : Array(String), pad : String, number : Int32) : Array(String)
+  made = [] of String
+  if finish.reject { |line| line.strip.empty? || line.lstrip.starts_with?("#") }.size == 1 && !finish.any? { |line| mask(line).includes?(" = ") || mask(line).includes?("= ") }
+    finish.each { |line| made << (line.strip.empty? || line.lstrip.starts_with?("#") ? line : "#{pad}  defer #{line.strip}") }
+  else
+    made << "#{pad}  finish#{number} = -> {"
+    finish.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
+    made << "#{pad}    nil"
+    made << "#{pad}  }"
+    made << "#{pad}  defer finish#{number}.call"
+  end
+  made
+end
+
+# `top`..`bottom` bir def'in son işi mi.
+def ends_def?(codes : Array(String), top : Int32, bottom : Int32, depth : Int32) : Bool
+  below = bottom + 1
+  while below < codes.size && codes[below].strip.empty?
+    below += 1
+  end
+  return false if below >= codes.size || codes[below].rstrip != "#{" " * (depth - 2)}end"
+  above = top - 1
+  while above >= 0 && (codes[above].strip.empty? || indent(codes[above]) >= depth)
+    above -= 1
+  end
+  above >= 0 && !(DEF.match(codes[above]).nil?)
 end
 
 # `at`taki `rescue`/`ensure`nin bloğu, yeni satırlarla. nil: çevrilemedi.
@@ -210,15 +246,12 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
     return nil if finish.any? { |line| RETURN === mask(line) }
     if is_def
       # `ensure` def'in sonunda, `defer` def'ten çıkarken: aynı an.
-      if finish.reject { |line| line.strip.empty? || line.lstrip.starts_with?("#") }.size == 1 && !finish.any? { |line| mask(line).includes?(" = ") || mask(line).includes?("= ") }
-        finish.each { |line| made << (line.strip.empty? || line.lstrip.starts_with?("#") ? line : "#{pad}  defer #{line.strip}") }
-      else
-        made << "#{pad}  finish#{number} = -> {"
-        finish.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
-        made << "#{pad}    nil"
-        made << "#{pad}  }"
-        made << "#{pad}  defer finish#{number}.call"
-      end
+      deferred(finish, pad, number).each { |line| made << line }
+    elsif opener == "begin" && clauses.empty? && other.nil? && ends_def?(codes, top, bottom, depth)
+      # `begin` def'in son işiyse `ensure` ile def'ten çıkış aynı andır; gövdesinde `yield` da durabilir.
+      made = lines[0...top] + deferred(finish, pad.chomp("  "), number)
+      body.each { |line| made << (line.starts_with?("  ") ? line[2..-1] : line) }
+      return made + lines[bottom + 1..-1]
     elsif leaves || body_codes.any? { |code| BARRED === code || (blocky && LOOPS === code) }
       # `begin ... ensure` içinden `return`: blok bir def olmadan yazılamaz.
       return nil

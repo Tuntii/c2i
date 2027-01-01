@@ -2,6 +2,7 @@
 # Çevrilemeyen beklenti olduğu gibi kalır ve sayılır; derleyici de durdurur.
 module spec
 
+import shapes::{classed}
 import std/text
 import std/regex::{Regex}
 import mask::{mask}
@@ -12,6 +13,8 @@ import packages::{Names}
 import mend::{with_import}
 
 GROUP  = Regex.new("^(\\s*)(?:(?:describe|context)\\s.*\\bdo|module\\s+[A-Z][A-Za-z0-9_:]*)\\s*$")
+# `it { x.should eq 1 }`: adsız, tek satır.
+BARE   = Regex.new("^(\\s*)it \\{ (.+) \\}\\s*$")
 IT     = Regex.new("^(\\s*)it\\s.*\\bdo\\s*$")
 NEEDS  = Regex.new("^\\s*require\\s+\"(?:\\.\\.?/(?:.*/)?([^/\"]+))?")
 AFTER  = Regex.new(" ((?:if|unless) .+)$")
@@ -28,6 +31,13 @@ pub struct Spec
 
   def initialize(@text : String, @tests : Int32, @left : Array(Int32))
   end
+end
+
+KIND = Regex.new("^(?:class|struct) [A-Z]")
+
+# Başka modülün makrosu testin sınıfına adıyla erişir, bunun için sınıf `pub` olmalı.
+def shown(lines : Array(String)) : Array(String)
+  lines.map { |line| KIND === line ? "pub #{line}" : line.includes?("class_") ? classed(line) : line }
 end
 
 # *reset*: projenin `Spec.before_each`i varsa her testin ilk satırı olur.
@@ -58,6 +68,14 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
     end
     cut = open.size * 2
     line = line[cut..-1] if line.size >= cut && line[0, cut].blank?
+    if bare = BARE.match(line)
+      pad = bare[1]
+      tests += 1
+      body << "#{pad}test \"#{name} #{index + 1}\" do"
+      body << "#{pad}  before_each" if reset
+      body << (expectation("#{pad}  #{bare[2]}") || "#{pad}  #{bare[2]}") << "#{pad}end"
+      next
+    end
     if IT.match(masked)
       margin = line.size - line.lstrip.size
       line = line.sub("it ", "test ")
@@ -94,7 +112,7 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
     end
     body << (expectation(line) || line)
   end
-  joined = body.join("\n")
+  joined = shown(body).join("\n")
   joined = exceptions(joined).text if rules.throws?
   written, _ = rewrite(joined, rules, packages)
   ["attempt", "throw"].each do |name|

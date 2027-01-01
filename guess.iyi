@@ -5,13 +5,17 @@ module guess
 
 import std/text
 import std/regex::{Regex}
+import mask::{mask}
 
 pub struct Guess
   getter path : String
   getter text : String
   getter what : String
+  # Düzeltme iki dosyayı birden istiyorsa öbürü: yol ve metin.
+  getter with_path : String?
+  getter with_text : String
 
-  def initialize(@path : String, @text : String, @what : String)
+  def initialize(@path : String, @text : String, @what : String, @with_path : String? = nil, @with_text : String = "")
   end
 end
 
@@ -20,6 +24,15 @@ NOT_THERE = Regex.new("has no `([A-Za-z0-9_]+)`: nothing by that name is declare
 OVERRIDES = Regex.new("this method overrides .* which has an explicit return type of ([A-Z][A-Za-z0-9_]*)\\.")
 WIDER     = Regex.new("^expected argument #1 to 'Float64#[^']+' to be Float64, not U?Int[0-9]+")
 UNKNOWN   = Regex.new("^undefined constant (?:::)?([A-Z][A-Za-z0-9_:]*)")
+AMBIGUOUS = Regex.new("'([A-Z][A-Za-z0-9_]*)' is ambiguous here: it is exported by both ([A-Za-z0-9_:]+) and ([A-Za-z0-9_:]+)\\.")
+SECRET    = Regex.new("^private constant ([A-Za-z0-9_:]+) referenced")
+ABSTRACT  = Regex.new("^abstract `def ([^`]+?)#([a-z_][A-Za-z0-9_]*[?!]?)\\(([^`]*)\\)` must be implemented by")
+LACKING   = Regex.new("^undefined method '([a-z_][A-Za-z0-9_]*[?]?)' for (?:[A-Za-z0-9_]+::)*([A-Z][A-Za-z0-9_]*)(?:\\.class|:Module)")
+ONELINE   = Regex.new("^(.*?\\) \\{ (?:\\|[^|]*\\| )?)([^{}]+?) \\}")
+YIELDS    = Regex.new("^expected block to return String, not ")
+UNREAD    = Regex.new("^can't resolve (?:return )?type ((?:[A-Z][A-Za-z0-9_]*::)+([A-Z][A-Za-z0-9_]*))")
+BASED     = Regex.new("^wrong number of arguments for 'U?Int[0-9]+#to_s' \\(given 2")
+INTO_IO   = Regex.new("([a-z_@][A-Za-z0-9_.]*)\\.to_s\\(([0-9]+), ([a-z_][a-z0-9_]*)\\)")
 OPERAND   = Regex.new("^@?[A-Za-z0-9_.]+")
 
 # `term/color_mode` -> `Term::ColorMode`
@@ -43,8 +56,69 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
     end
   end
   if (found = HIDDEN.match(message)) && message.includes?("from inside it too")
-    bare = row.gsub(Regex.new("(?:[A-Z][A-Za-z0-9_]*::)*[A-Z][A-Za-z0-9_]*\\.#{Regex.escape(found[2])}([^A-Za-z0-9_?!]|$)"), "#{found[2]}\\1")
-    made << Guess.new(name, with_line(text, line, bare), "`#{found[2]}` kendi modülünde adıyla çağrıldı") if bare != row
+    called = Regex.new("(^|[^A-Za-z0-9_:])(?:::)?#{Regex.escape(found[1])}\\.#{Regex.escape(found[2])}([^A-Za-z0-9_?!]|$)")
+    # Aynı çağrı dosyada çok yerde olabilir: hepsi birden.
+    bare = lines.map { |one| one.lstrip.starts_with?("#") ? one : one.gsub(called, "\\1#{found[2]}\\2") }.join("\n")
+    made << Guess.new(name, bare, "`#{found[2]}` kendi modülünde adıyla çağrıldı") if bare != text
+  end
+  # İki adın biri bizim uyum paketinin ya da std'nin, öbürü projenindir: proje kendininkini ister.
+  if found = AMBIGUOUS.match(message)
+    ours = [found[2], found[3]].reject { |one| one.starts_with?("Compat::") || one.starts_with?("Std::") }
+    if ours.size == 1
+      # Dosyanın tamamında: derleyici aynı cümleyi sıradaki satır için yine söyler.
+      bare = Regex.new("(^|[^A-Za-z0-9_:\"])#{found[1]}\\b")
+      whole = lines.map { |one| Regex.new("^\\s*(#|import |(pub |private |abstract )*(class|struct|enum|module|alias|trait) )") === one ? one : one.gsub(bare, "\\1#{ours[0]}::#{found[1]}") }.join("\n")
+      made << Guess.new(name, whole, "`#{found[1]}` projeninki olarak yazıldı") if whole != text
+    end
+  end
+  # Crystal'in `gsub` bloğu ne dönerse metne çevirir.
+  if YIELDS.match(message) && column >= 1 && (found = ONELINE.match(mask(row)[column - 1..-1]))
+    from = column - 1 + found.begin(2)
+    body = row[from, found[2].size]
+    made << Guess.new(name, with_line(text, line, "#{row[0...from]}(#{body}).to_s#{row[from + body.size..-1]}"), "bloğun değeri `to_s` ile metne çevrildi")
+  end
+  if YIELDS.match(message) && row.includes?(" do")
+    pad = " " * (row.size - row.lstrip.size)
+    stop = line
+    while stop < lines.size && lines[stop] != "#{pad}end"
+      stop += 1
+    end
+    last = stop - 1
+    if stop < lines.size && last >= line && lines[last].starts_with?("#{pad}  ") && !lines[last].starts_with?("#{pad}   ") && !lines[last].strip.starts_with?("end")
+      made << Guess.new(name, with_line(text, last + 1, "#{pad}  (#{lines[last].strip}).to_s"), "bloğun değeri `to_s` ile metne çevrildi")
+    end
+  end
+  made << Guess.new(name, with_line(text, line, row.sub(INTO_IO, "\\3 << \\1.to_s(\\2)")), "`to_s(taban, io)` açıldı") if BASED.match(message) && INTO_IO.match(row)
+  # Tipi yazan adım tam yolu yazdı; tür bu modülün kendisinde, kısa adıyla.
+  if (found = UNREAD.match(message)) && declares?(text, found[2])
+    short = text.split("\n").map { |one| one.lstrip.starts_with?("#") ? one : one.gsub(Regex.new("(^|[^A-Za-z0-9_:])(?:::)?#{found[1]}\\b"), "\\1#{found[2]}") }.join("\n")
+    made << Guess.new(name, short, "`#{found[1]}` kısa adıyla yazıldı")
+  end
+  if found = SECRET.match(message)
+    last = found[1].split("::")[-1]
+    hidden = Regex.new("^(\\s*)private ((?:abstract )?(?:class|struct|enum|module) #{last}\\b)")
+    files.each do |other, source|
+      shown = source.split("\n").map { |one| one.sub(hidden, "\\1\\2") }.join("\n")
+      made << Guess.new(other, shown, "`private #{last}` açıldı, dışa açık bir imzada geçiyor") if shown != source
+    end
+  end
+  # Tipler çağrılan def'e yazıldı, hiç çağrılmayan `abstract` bildirimi tipsiz kaldı.
+  if found = ABSTRACT.match(message)
+    files.each do |other, source|
+      agreed = agreeing(source, found[2], found[3].split(",").size)
+      made << Guess.new(other, agreed, "`abstract def #{found[2]}` uygulamasının tiplerini aldı") if agreed
+    end
+  end
+  # Proje kütüphane modülünü genişletmiş; o def artık projenin kendi modülünde.
+  if found = LACKING.match(message)
+    homes = files.keys.select { |other| other != name && Regex.new("(^|\\n) *(?:pub )?def (?:self\\.)?#{Regex.escape(found[1])}[ (\\n]") === files[other] }
+    if homes.size == 1
+      bare = row.sub(Regex.new("(?:[A-Z][A-Za-z0-9_]*::)*#{found[2]}\\.#{Regex.escape(found[1])}"), found[1])
+      if bare != row
+        open = opened(files[homes[0]], found[1]) || lifted(files[homes[0]], found[1])
+        made << Guess.new(name, imported(with_line(text, line, bare), homes[0], found[1]), "`#{found[2]}.#{found[1]}` projenin `#{homes[0]}` modülünden çağrıldı", open ? homes[0] : nil, open || "")
+      end
+    end
   end
   if (found = NOT_THERE.match(message)) && row.starts_with?("import #{found[2]}::{")
     head, _, rest = row.partition("{")
@@ -83,13 +157,50 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
     if homes.size == 1
       brought = imported(full == last ? text : text.gsub(Regex.new("(::)?\\b#{Regex.escape(full)}\\b"), last), homes[0], last)
       made << Guess.new(name, brought, "`#{last}` `#{homes[0]}`den import edildi")
+      # Sahibi zaten bizi import ediyorsa bu döngü olur; sabit o zaman buraya taşınır.
+      if (carried = moved(files[homes[0]], text, name, last)) && files.keys.none? { |other| other != name && other != homes[0] && Regex.new("\\b#{last}\\b") === files[other] }
+        given, taken = carried
+        made << Guess.new(name, full == last ? taken : taken.gsub(Regex.new("(::)?\\b#{Regex.escape(full)}\\b"), last), "`#{last}` `#{homes[0]}`den buraya taşındı", homes[0], given)
+      end
     end
   end
   made
 end
 
 def declares?(source : String, name : String) : Bool
-  Regex.new("(^|\\n)pub (?:(?:abstract )?(?:class|struct|enum|alias|trait) #{name}\\b|#{name}\\s*=)") === source
+  Regex.new("(^|\\n)pub (?:(?:abstract )?(?:class|struct|enum|alias|trait|record) #{name}\\b|#{name}\\s*=)") === source
+end
+
+# *from*daki tek satırlık sabiti *into*nun ilk satırlarına taşır. Başka sabite dayanan taşınmaz.
+def moved(from : String, into : String, name : String, constant : String) : Tuple(String, String)?
+  return nil unless from.split("\n").includes?("import #{name}")
+  rows = from.split("\n")
+  at = rows.index { |row| Regex.new("^pub #{constant}\\s*=") === row }
+  return nil unless at
+  value = rows[at].partition("=")[2].strip
+  return nil if value.empty? || value.includes?("\#{") || Regex.new("\\b[A-Z][A-Z0-9_]+\\b") === mask(value) || Regex.new("[({\\[,+]$") === value
+  lines = into.split("\n")
+  head = -1
+  lines.each_with_index { |row, index| head = index if row.starts_with?("import ") || row.starts_with?("module ") }
+  {(rows[0...at] + rows[at + 1..-1]).join("\n"), (lines[0..head] + ["", rows[at]] + lines[head + 1..-1]).join("\n")}
+end
+
+# `abstract def name(a)`nın tipsiz parametreleri, aynı dosyadaki uygulamanın tiplerini alır.
+def agreeing(source : String, name : String, count : Int32) : String?
+  lines = source.split("\n")
+  shape = Regex.new("^\\s*(?:pub |private |protected )?def #{Regex.escape(name)}\\(([^()]*)\\)")
+  given = lines.compact_map { |line| (found = shape.match(line)) ? found[1].split(",").map(&.strip) : nil }
+  given = given.select { |one| one.size == count && one.all?(&.includes?(" : ")) }.uniq
+  return nil unless given.size == 1
+  want = Regex.new("^(\\s*(?:private |protected )?abstract def #{Regex.escape(name)}\\()([^()]*)(\\).*)$")
+  changed = false
+  lines = lines.map do |line|
+    found = want.match(line)
+    next line unless found && found[2].split(",").size == count && !found[2].includes?(" : ")
+    changed = true
+    "#{found[1]}#{given[0].join(", ")}#{found[3]}"
+  end
+  changed ? lines.join("\n") : nil
 end
 
 def with_line(text : String, line : Int32, row : String) : String
@@ -162,6 +273,23 @@ def typed(line : String) : String
     "#{head} : String#{equal}#{value}"
   end
   "#{found[1]}#{given.join(", ")}#{found[3]}"
+end
+
+# `extend` için yazılmış modülün içindeki def, modülün dışında da durur.
+def lifted(source : String, name : String) : String?
+  lines = source.split("\n")
+  head = Regex.new("^( +)def #{Regex.escape(name)}([ (]|$)")
+  return nil if lines.any? { |line| Regex.new("^pub def #{Regex.escape(name)}([ (:]|$)") === line }
+  at = lines.index { |line| head === line }
+  return nil unless at
+  pad = lines[at].size - lines[at].lstrip.size
+  stop = at
+  while stop < lines.size && lines[stop] != "#{" " * pad}end"
+    stop += 1
+  end
+  return nil if stop >= lines.size
+  copy = lines[at..stop].map { |line| line.size > pad ? line[pad..-1] : line }
+  (lines + ["", "pub #{typed(copy[0])}"] + copy[1..-1]).join("\n")
 end
 
 def imported(text : String, from : String, name : String) : String

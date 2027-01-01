@@ -150,7 +150,9 @@ class Masker
 
   # Önünde bir değer varsa `/` bölmedir.
   private def regex_here? : Bool
-    return false if peek(1) == '/' || peek(1) == '=' && value_before?
+    # `split(//)`: boş desen, yalnız parantezin hemen ardında.
+    return peek(-1) == '(' if peek(1) == '/'
+    return false if peek(1) == '=' && value_before?
     !value_before? || (peek(-1) == ' ' && peek(1) != ' ')
   end
 

@@ -1,5 +1,6 @@
 module crystal_test
 
+import std/time
 import std/slice::{Bytes}
 import std/file::{File}
 import std/io::{Memory}
@@ -217,4 +218,38 @@ end
 
 test "a broken percent escape stays as it is" do
   assert_eq({"100%%zz ç", "%2", "a+b", "a b"}, {Escapes.decode("100%25%zz%20%C3%A7"), Escapes.decode("%2"), Escapes.decode("a+b"), Escapes.decode_www_form("a+b")})
+end
+
+test "a text is cut from its start, read by byte and replaced from a table" do
+  # iyi'nin öbür aralıkları gibi bayt sayar.
+  assert_eq("cal", "calis"[...3])
+  assert_eq("cali", "calis"[..-2])
+  assert_eq("", "abc"[...0])
+  assert_eq(98_u8, "abc".byte_at?(1))
+  assert_nil("abc".byte_at?(3))
+  assert_eq("a &amp; ç &lt;", "a & ç <".gsub({'&' => "&amp;", '<' => "&lt;"}))
+end
+
+test "a text is filled, a day starts and a month ends" do
+  assert_eq("no 7", "no %s" % 7)
+  time = Std::Time::Time.utc(2024, 2, 10, 5, 6, 7)
+  assert_eq("2024-02-10 00:00:00 UTC", time.at_beginning_of_day.to_s)
+  assert_eq("2024-02-29 23:59:59 UTC", time.at_end_of_month.to_s)
+end
+
+test "arrays of two types add up to one of both" do
+  assert_eq("a-1", (["a"] + [1]).map(&.to_s).join("-"))
+  assert_eq(["a", "b"], ["a"] + ["b"])
+end
+
+test "the next name after a name" do
+  assert_eq(["sp_2", "sp_10", "b0", "aaa", "100", "-"], ["sp_1", "sp_9", "a9", "zz", "99", "-"].map(&.succ))
+end
+
+test "a text is split by a pattern, scanned for a text and changed once" do
+  assert_eq(["é", "b", "", "c"], "é, b;;c".split(/, |;/))
+  assert_eq(["a"], "a".split(/,/))
+  assert_eq(["&", "&"], "a&b&c".scan("&"))
+  assert_eq("xbaé", "abaé".sub({'a' => "x"}))
+  assert_nil({"a" => 1}[nil.as(String?)]?)
 end

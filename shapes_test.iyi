@@ -53,3 +53,16 @@ end
 test "a macro of the module can be used from outside" do
   assert_eq("pub macro halt(env)\n  next\nend", shapes("macro halt(env)\n  next\nend", "1.0.0"))
 end
+
+test "a record at the top of a module becomes an exported struct" do
+  assert_eq("pub struct Done\n  getter rows : Int64\n  getter pair : Hash(Int32, String)\n\n  def initialize(@rows : Int64, @pair : Hash(Int32, String) = {} of Int32 => String)\n  end\nend", shapes("record Done, rows : Int64, pair : Hash(Int32, String) = {} of Int32 => String", "1"))
+end
+
+test "a class getter becomes a class variable and a def" do
+  assert_eq("class A\n  @@x : B = B.new\n\n  def self.x : B\n    @@x\n  end\nend", shapes("class A\n  class_getter x : B = B.new\nend", "1"))
+  assert_eq("@@r : B = B.new\n\npub def r : B\n  @@r\nend", shapes("class_getter r : B = B.new", "1"))
+end
+
+test "a not_nil! inside a macro condition keeps its parentheses whole" do
+  assert_eq("  @@{{ a.var }}{% if !b %}.not_nil{% end %}", shapes("  (@@{{ a.var }}{% if !b %} || raise \"nil where a value was expected\"){% end %}", "1"))
+end

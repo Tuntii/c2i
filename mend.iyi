@@ -44,6 +44,11 @@ def errors_in(said : String) : Array(Any)
   list ? list.as_a? || [] of Any : [] of Any
 end
 
+# Aynı cümle başka satırda da söylenir: o ayrı hatadır, sırası gelince bakılır.
+def still?(now : Int32, before : Int32, grown : Int32) : Bool
+  now == before || now == before + grown
+end
+
 def sound?(iyi : String, into : String, name : String) : Bool
   asked = Process.run(iyi, ["check", name], chdir: into, env: PLAIN)
   asked.is_a?(ProcessResult) && asked.success?
@@ -71,12 +76,15 @@ def guessed?(iyi : String, into : String, name : String, said : String, edits : 
       next if guess.text == files[guess.path]
       target = "#{root}#{guess.path}.iyi"
       File.write(target, guess.text)
+      other = guess.with_path
+      File.write("#{root}#{other}.iyi", guess.with_text) if other
       asked = Process.run(iyi, ["check", "-f", "json", name], chdir: into, env: PLAIN)
-      if asked.is_a?(ProcessResult) && (asked.success? || errors_in(asked.stdout + asked.stderr).none? { |one| one["message"].as_s? == message && (one["file"].as_s? || "").gsub("\\", "/") == path }) && (guess.path == short || sound?(iyi, into, "#{guess.path}.iyi"))
+      if asked.is_a?(ProcessResult) && (asked.success? || errors_in(asked.stdout + asked.stderr).none? { |one| (one["message"].as_s? || "").starts_with?("import cycle") || one["message"].as_s? == message && (one["file"].as_s? || "").gsub("\\", "/") == path && still?((one["line"].as_i? || 0).to_i, line, guess.path == short ? guess.text.count('\n') - files[short].count('\n') : 0) }) && (guess.path == short || sound?(iyi, into, "#{guess.path}.iyi")) && (other.nil? || sound?(iyi, into, "#{other}.iyi"))
         edits << "`#{guess.path}.iyi`: #{guess.what} (#{short}.iyi:#{line})"
         return true
       end
       File.write(target, files[guess.path])
+      File.write("#{root}#{other}.iyi", files[other]) if other
     end
   end
   false
@@ -117,8 +125,9 @@ private def fixed?(into : String, said : String, edits : Array(String)) : Bool
       made = with_import(text, "std/#{hint[1].downcase}")
     end
     if made.nil? && message.includes?("is exported and does not say what it returns")
-      made = with_return(text, line) || asking_all(text, line)
+      made = yielding(text, line) || with_return(text, line) || asking_all(text, line)
     end
+    made = yielding(text, line) if made.nil? && message.starts_with?("undefined constant")
     if made.nil? && message.includes?("is exported and does not say what `")
       made = unexported(text, line)
     end
@@ -205,6 +214,22 @@ def typed(line : String, type : String) : String
   "#{head} : #{type}#{mark}#{rest}#{line[ends..-1].rstrip}"
 end
 
+YIELDER = Regex.new("^pub def ([a-z_][A-Za-z0-9_]*)\\((.*), &[a-z_]*\\)( : \\S+)?$")
+
+# `open(uri) : Database` ile yan yana duran `open(uri, &block)`, bloğa aynı şeyi verir
+# ve bloğun değerini döndürür.
+pub def yielding(text : String, line : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size
+  found = YIELDER.match(lines[line - 1])
+  return nil unless found
+  bare = "pub def #{found[1]}(#{found[2]}) : "
+  twin = lines.find { |one| one.starts_with?(bare) }
+  return nil unless twin
+  lines[line - 1] = "pub def #{found[1]}(#{found[2]}, & : #{twin[bare.size..-1]} -> R) : R forall R"
+  lines.join("\n")
+end
+
 # Dönüş tipi belli değilse derleyiciye sorulur: yanlış bir tip yazılır, o da
 # doğrusunu söyler.
 pub def asking_return(text : String, line : Int32) : String?
@@ -233,7 +258,7 @@ pub def asking_all(text : String, line : Int32) : String?
     if lines[index].starts_with?("pub def ")
       ends = signature_end(lines, index + 1)
       bare = ANSWERED === mask(lines[ends]).rstrip.partition(" forall ")[0]
-      made = with_return(made, index + 1) || asking_return(made, index + 1) || made unless bare
+      made = yielding(made, index + 1) || with_return(made, index + 1) || asking_return(made, index + 1) || made unless bare
     end
     index += 1
   end
@@ -278,6 +303,7 @@ def unask(into : String, name : String) : Nil
   File.write(path, text.split("\n").map { |line| line.ends_with?(MARK) ? line.chomp(MARK).sub(" : NoReturn", "") : line }.join("\n"))
 end
 
+STORES   = Regex.new("^[^=\"]+[^=!<>\"]=\\s*([a-z_][a-z0-9_]*)$")
 INSTANCE = Regex.new("^([A-Z][A-Za-z0-9_:]*)::INSTANCE$")
 ANSWERED = Regex.new("(\\)|^pub def [^(\\s]+) : [^)]+(\\(.*\\)[^)]*)?$")
 DEF_LINE = Regex.new("^\\s*(?:pub\\s+)?def\\s+\\S.*$")
@@ -305,6 +331,9 @@ pub def with_return(text : String, line : Int32) : String?
            "String"
          elsif found = INSTANCE.match(last)
            found[1]
+         elsif (found = STORES.match(last)) && (given = Regex.new("[(,]\\s*#{found[1]} : ([^,()=]+?)\\s*(?:=[^,()]*)?[,)]").match(lines[line - 1]))
+           # `x[k] = v`, `v`yi döndürür.
+           given[1]
          end
   return nil unless type
   lines[ends] = typed(lines[ends], type)

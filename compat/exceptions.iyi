@@ -3,6 +3,8 @@
 # çıktıya kopyalar.
 module compat/exceptions
 
+import std/time::{Time}
+
 pub class Exception
   @said : String?
   getter cause : Exception?
@@ -92,6 +94,29 @@ pub class URIError < Exception
 end
 
 pub class TimeError < Exception
+end
+
+# iyi'nin `Time.parse`ı hatayı döndürür, Crystal'inki fırlatır.
+pub class TimeText
+  # Biçime uyan ama takvimde olmayan gün ("a month runs 1 to 12") Crystal'de `ArgumentError`dır.
+  private def self.refuse(said : String) : NoReturn
+    throw said.includes?(" runs ") ? ArgumentError.new("Invalid time") : TimeError.new(said)
+  end
+
+  def self.parse(text : String, pattern : String, location : Time::Location) : Time
+    read = Time.parse(text, pattern, location)
+    read.is_a?(Time) ? read : refuse(read.message)
+  end
+
+  def self.parse_utc(text : String, pattern : String) : Time
+    read = Time.parse_utc(text, pattern)
+    read.is_a?(Time) ? read : refuse(read.message)
+  end
+
+  def self.parse_local(text : String, pattern : String) : Time
+    read = Time.parse_local(text, pattern)
+    read.is_a?(Time) ? read : refuse(read.message)
+  end
 end
 
 # Panic yalnız metin taşır: metne numara konur, nesne burada bekler.

@@ -1,6 +1,6 @@
 module bangs_test
 
-import bangs::{bangs, with_bangs}
+import bangs::{unbanged, bangs, with_bangs}
 
 test "a mutation migrate dropped comes back" do
   found = bangs(["def sort!\n  @xs.sort!\nend\n@xs.map! { |x| x + 1 }\nb.uniq!\na.sort!\na.sort"])
@@ -11,4 +11,8 @@ end
 
 test "a project's own name is left to migrate" do
   assert_eq("a.reverse", with_bangs("a.reverse", bangs(["def reverse!\nend\na.reverse!"])))
+end
+
+test "a test calls the project's bang method by the name it has now" do
+  assert_eq("A.check(1)\nb.sort!\nc.go!", unbanged("A.check!(1)\nb.sort!\nc.go!", ["def self.check!(a)\nend\ndef go!\nend\ndef go\nend"]))
 end

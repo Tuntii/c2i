@@ -40,6 +40,37 @@ test "an included module is written into the class" do
   assert_eq("module db/link\nclass Link\n  RED = 1\nend", guesses(files, "db/link", "undefined constant K::Tints", 3, 11)[0].text)
 end
 
+test "an ambiguous name is the project's" do
+  assert_eq("x = Mine::Options::Options.new", guesses({"a" => "x = Options.new"}, "a", "'Options' is ambiguous here: it is exported by both Compat::Crystal and Mine::Options. Qualify it", 1, 5)[0].text)
+  assert_eq(0, guesses({"a" => "x = Options.new"}, "a", "'Options' is ambiguous here: it is exported by both B and Mine. Qualify it", 1, 5).size)
+end
+
+test "a private type in an exported signature opens" do
+  assert_eq("class N\n  class Walk\n  end\nend", guesses({"n" => "class N\n  private class Walk\n  end\nend"}, "n", "private constant N::N::Walk referenced", 1, 1)[0].text)
+end
+
+test "an abstract def takes the types of what implements it" do
+  given = "module Q\n  abstract def build(query) : S\nend\nclass D\n  def build(query : ::String) : S\n  end\nend"
+  assert_eq("module Q\n  abstract def build(query : ::String) : S\nend\nclass D\n  def build(query : ::String) : S\n  end\nend", guesses({"k" => given}, "k", "abstract `def K::Q(S)#build(query)` must be implemented by K::D", 4, 1)[0].text)
+end
+
+test "a def the project added to a library module is called where it lives" do
+  files = {"m/ents" => "module m/ents\npub def decode(a : String)\nend", "m/u" => "module m/u\nx = HTML.decode(t).size"}
+  assert_eq("module m/u\n\nimport m/ents::{decode}\nx = decode(t).size", guesses(files, "m/u", "undefined method 'decode' for Std::Html::HTML.class", 2, 10)[-1].text)
+end
+
+test "a block that gives a Char is made text" do
+  assert_eq("s.gsub(R) do |c|\n  (go(c)).to_s\nend", guesses({"a" => "s.gsub(R) do |c|\n  go(c)\nend"}, "a", "expected block to return String, not (Char | String)", 1, 3)[0].text)
+end
+
+test "a constant whose owner already imports us moves here" do
+  files = {"u" => "module u\nimport std/text\nputs R::ESC", "r" => "module r\nimport u\npub ESC = \"a\"\npub B = ESC"}
+  made = guesses(files, "u", "undefined constant R::ESC", 3, 6)[-1]
+  assert_eq("module u\nimport std/text\n\npub ESC = \"a\"\nputs ESC", made.text)
+  assert_eq("r", made.with_path)
+  assert_eq("module r\nimport u\npub B = ESC", made.with_text)
+end
+
 test "a module calls its own def by its bare name" do
   assert_eq("app: y = go(1)", guesses({"app" => "y = App.go(1)"}, "app", "App does not export 'go', and a qualified name reaches only what a module exports, from inside it too: write `go` here", 1, 9).map { |one| "#{one.path}: #{one.text}" }[0])
 end

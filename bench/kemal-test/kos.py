@@ -21,7 +21,7 @@ TEST = re.compile(r'^\s*test "', re.M)
 LIMIT = 150  # saniye; sunucu yüklüyken tek dosyanın derlemesi 50 saniyeyi aşıyor
 # Dosyanın kendi modülü küçük harflidir, testin malzemesi olan `module GuardRules` değil.
 FILE = re.compile(r"module [a-z]")
-OPENS = re.compile(r"(^(test |module |class |struct |def |private |abstract |describe )|\bdo( \|.*\|)?$|[({[]$)")
+OPENS = re.compile(r"(^(test |module |pub |class |struct |def |private |abstract |describe )|\bdo( \|.*\|)?$|[({[]$)")
 
 
 def write(path, text):

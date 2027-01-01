@@ -81,3 +81,8 @@ test "ensure sees what the body made" do
   made = exceptions("test \"y\" do\n  a = 1\nend\ntest \"x\" do\n  a = go(\n    1\n  )\n  a.b\nensure\n  a.try &.stop\nend").text
   assert(made.includes?("  a1 = nil\n  rescued1 = attempt do\n    a = go(\n      1\n    )\n    a1 = a\n    a.b\n    nil\n  end\n  a1.try &.stop\n"))
 end
+
+test "a begin that closes its def defers, so its body may yield" do
+  assert_eq("def a(&)\n  lock\n  defer unlock\n  yield\nend", made("def a(&)\n  lock\n  begin\n    yield\n  ensure\n    unlock\n  end\nend"))
+  assert_eq("def q(&)\n  rs = go\n  defer rs.close\n  yield rs\nend", made("def q(&)\n  rs = go\n  yield rs ensure rs.close\nend"))
+end

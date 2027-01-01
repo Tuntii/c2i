@@ -11,6 +11,7 @@ import std/tuple
 import std/time::{Time, Span}
 import std/file::{File, FileIO, IOError}
 import std/regex::{Regex}
+import std/format::{sprintf}
 import std/option_parser::{OptionParser}
 pub import std/slice
 import std/slice::{Slice, Bytes}
@@ -73,6 +74,15 @@ impl Absent for Nil
 end
 
 pub trait Counting
+  # Tam sayının yuvarlanacak yanı yoktur; Crystal yine de tanır.
+  def floor : Int32
+    self
+  end
+
+  def ceil : Int32
+    self
+  end
+
   def upto(last : Int32, & : Int32 -> _) : Nil
     (self..last).each { |i| yield i }
   end
@@ -173,6 +183,14 @@ end
 pub trait Timely
   def as_time : Time
     self
+  end
+
+  def at_beginning_of_day : Time
+    Time.utc(year, month, day)
+  end
+
+  def at_end_of_month : Time
+    Time.utc(year, month, Time.days_in_month(year, month), 23, 59, 59, 999, 999_999)
   end
 end
 
@@ -294,6 +312,82 @@ pub trait CrystalText
     self[from, bytesize - from]
   end
 
+  def [](range : Range(Nil, Int32)) : String
+    last = range.end
+    last += bytesize if last < 0
+    last -= 1 if range.exclusive?
+    last < 0 ? "" : self[0..last]
+  end
+
+  # `"%s!" % name`; demet alanı `std/format`ındır.
+  def %(value : String | Int32 | Int64 | Float64) : String
+    sprintf(self, value)
+  end
+
+  def split(pattern : Regex) : Array(String)
+    pattern.split(self)
+  end
+
+  # Aranan metnin her geçtiği yer.
+  def scan(wanted : String) : Array(String)
+    Array(String).new(split(wanted).size - 1) { wanted }
+  end
+
+  # `text.sub({'a' => "b"})`: tabloda olan ilk karakter değişir.
+  def sub(table : Hash(Char, V)) : String forall V
+    done = false
+    Compat::Crystal.text_of do |io|
+      each_char do |char|
+        if !done && table.has_key?(char)
+          io << table[char]
+          done = true
+        else
+          io << char
+        end
+      end
+    end
+  end
+
+  # Sondaki harf ya da rakam bir artar, taşan soldakine geçer: "a9" -> "b0".
+  # shortcut: harfsiz, rakamsız metin olduğu gibi döner; Crystal son karakteri artırır.
+  def succ : String
+    all = bytes
+    at = all.size - 1
+    last = -1
+    while at >= 0
+      case all[at]
+      when '0'.ord..'8'.ord, 'a'.ord..'y'.ord, 'A'.ord..'Y'.ord
+        all[at] += 1
+        return String.new(all)
+      when '9'.ord
+        all[at] = 48_u8
+        last = at
+      when 'z'.ord
+        all[at] = 97_u8
+        last = at
+      when 'Z'.ord
+        all[at] = 65_u8
+        last = at
+      else
+        break if last >= 0
+      end
+      at -= 1
+    end
+    return self if last < 0
+    text = String.new(all)
+    "#{last == 0 ? "" : text[0...last]}#{all[last] == 48 ? "1" : all[last].unsafe_chr}#{text[last..-1]}"
+  end
+
+  def byte_at?(index : Int32) : UInt8?
+    index += bytesize if index < 0
+    0 <= index < bytesize ? to_unsafe[index] : nil
+  end
+
+  # `text.gsub({'&' => "&amp;"})`
+  def gsub(table : Hash(Char, String)) : String
+    Compat::Crystal.text_of { |io| each_char { |char| io << (table[char]? || char) } }
+  end
+
   def gsub(search : String, replacement : Char) : String
     gsub(search, replacement.to_s)
   end
@@ -357,6 +451,11 @@ pub trait SetChanges
     add(value) ? self : nil
   end
 
+  def <<(value : Elem) : self
+    add(value)
+    self
+  end
+
   def clear : self
     to_a.each { |one| delete(one) }
     self
@@ -390,6 +489,14 @@ pub trait RangeChecks
   def includes?(value) : Bool
     value >= self.begin && (exclusive? ? value < self.end : value <= self.end)
   end
+
+  def min
+    self.begin
+  end
+
+  def max
+    exclusive? ? to_a[-1] : self.end
+  end
 end
 
 impl RangeChecks for Range(B, E) forall B, E
@@ -406,6 +513,21 @@ end
 
 pub trait ArrayText
   type Elem
+
+  # Crystal'de gezici döner; burada çiftlerin dizisi.
+  def each_with_index : Array(Tuple(Elem, Int32))
+    all = [] of Tuple(Elem, Int32)
+    each_with_index { |one, index| all << {one, index} }
+    all
+  end
+
+  # Başka türden iki dizi toplanınca ikisini de tutan bir dizi çıkar.
+  def +(other : Array(U)) : Array(Elem | U) forall U
+    all = [] of Elem | U
+    each { |one| all << one }
+    other.each { |one| all << one }
+    all
+  end
 
   def join(separator : String | Char, & : Elem -> _) : String
     text_of { |io| join(io, separator) { |one| io << (yield one) } }
@@ -490,6 +612,19 @@ end
 
 # `Atomic(T)`, T bir nesneyken.
 # shortcut: kilitsiz, tek iş parçacığında doğru; birden çok iş parçacığı paylaşacaksa `Mutex`.
+# `Log::Metadata::Value`: iyi'nin günlüğü değerleri metin olarak tutar.
+pub struct LogValue
+  @text : String
+
+  def initialize(value)
+    @text = value.to_s.as(String)
+  end
+
+  def to_s : String
+    @text
+  end
+end
+
 pub class AtomicRef(T)
   @value : T
 
@@ -512,7 +647,7 @@ pub class AtomicRef(T)
 end
 
 # Crystal'in türü kendini bir `IO`'ya yazar, iyi'ninki metin döndürür.
-pub def text_of(size : Int32 = 64, & : IO -> _) : String
+pub def text_of(size : Int32 = 64, capacity : Int32 = 64, & : IO -> _) : String
   io = Memory.new
   yield io
   io.to_s
@@ -658,4 +793,14 @@ pub class CustomIO < IyiIO
   def check_open : Nil
     raise "Closed stream" if closed?
   end
+end
+
+pub trait NilKeys
+  # Anahtarı nil olabilen arama: nil hiçbir yerde yoktur.
+  def []?(key : Nil) : Nil
+    nil
+  end
+end
+
+impl NilKeys for Hash(K, V) forall K, V
 end

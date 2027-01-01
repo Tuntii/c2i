@@ -115,3 +115,23 @@ test "a source with Windows line ends reads like any other" do
   assert_eq("a\nb\n", source?(path))
   File.delete(path)
 end
+
+test "a lazy property without a type takes it from its empty collection" do
+  made = converted("class A\n  property(data) { {} of String => Int32 }\nend")
+  assert_includes(made, "@data : Hash(String, Int32)? = nil")
+  assert_includes(made, "def data=(value : Hash(String, Int32))")
+end
+
+test "a log call with data is written the way std/log takes it" do
+  assert_includes(converted("class A\n  Log.debug &.emit(\"Run it\", query: q)\nend"), "  Log.debug(\"Run it\", query: q) if Log.debug?\n")
+end
+
+test "ranges are written the way iyi reads them" do
+  assert_includes(converted("module a\nx = Range.new(a.to_i, b)\ny = (\"A\"..\"Z\").to_a"), "x = (a.to_i..b)\ny = ('A'..'Z').to_a.map(&.to_s)")
+end
+
+test "a library type named from the root is named as imported" do
+  made = converted("module a\ndef a : ::Time\nend\ndef b(x : ::Random::PCG32) : ::String\nend")
+  assert_includes(made, "def a : Time\n")
+  assert_eq(false, made.includes?("PCG32"))
+end

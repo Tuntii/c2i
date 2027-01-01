@@ -9,6 +9,7 @@ import mask::{mask}
 BANG  = Regex.new("[A-Za-z0-9_)\\]]\\.(sort|merge|sort_by|map|reverse|uniq|select|reject|compact|shuffle)!")
 SORTS = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+sort!")
 OWN   = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+([a-z_]+)!")
+NAMED = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+(?:self\\.)?([a-z_][a-z0-9_]*)([!?]?)")
 FIELD = Regex.new("^(@[a-z_][a-z0-9_]*)\\.[a-z_]+!(.*)$")
 
 pub struct Bangs
@@ -54,6 +55,24 @@ pub def bangs(sources : Array(String)) : Bangs
     end
   end
   Bangs.new(lines, unclear)
+end
+
+# `migrate` projenin `def check!`ini `check` yazar; testler de öyle çağırmalı.
+# `check` de varsa hangisinin ne olduğu bilinmez, dokunulmaz.
+pub def unbanged(text : String, sources : Array(String)) : String
+  defs = [] of String
+  plain = [] of String
+  sources.each do |source|
+    mask(source).split("\n").each do |line|
+      found = NAMED.match(line)
+      next unless found
+      (found[2] == "!" ? defs : plain) << found[1]
+    end
+  end
+  defs.uniq.reject { |name| plain.includes?(name) }.each do |name|
+    text = text.gsub(Regex.new("(\\.|^|[\\s(])#{name}!"), "\\1#{name}") if text.includes?("#{name}!")
+  end
+  text
 end
 
 pub def with_bangs(text : String, bangs : Bangs) : String

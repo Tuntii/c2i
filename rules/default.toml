@@ -94,6 +94,9 @@
 "HTML" = "std/html::HTML"
 "MIME" = "std/mime::MIME"
 "Regex" = "std/regex::Regex"
+# iyi'nin `Random`ı da PCG32: aynı tohum aynı diziyi verir.
+"Random" = "std/random::Random"
+"Random::PCG32" = "std/random::Random"
 "File" = "std/file::File"
 "Dir" = "std/dir::Dir"
 "FileUtils" = "std/file_utils::FileUtils"
@@ -101,6 +104,7 @@
 "Process" = "std/process::Process"
 "OptionParser" = "std/option_parser::OptionParser"
 "Log" = "std/log::Log"
+"Log::Metadata::Value" = "compat/crystal::LogValue"
 "UUID" = "std/uuid::UUID"
 "HTTP::Server" = "compat/http::HTTPServer"
 "HTTP::Status" = "compat/http::HTTPStatus"
@@ -129,6 +133,7 @@
 "Timing" = "compat/crystal::Timing"
 "Time::Span" = "std/time::Span"
 "Mutex" = "compat/crystal::Lock"
+"TimeText" = "compat/exceptions::TimeText"
 "HTTPDate" = "compat/http::HTTPDate"
 "FileType" = "compat/http::FileType"
 "IO::Memory" = "std/io::Memory"
@@ -538,3 +543,45 @@ kind = "manual"
 match = '\}\.to_json\b'
 why = "`{ad: x}` JSON'a yazılamaz"
 do = "`compat/http`teki `json_text(...)` ya da `derive serializable`lı struct"
+
+[[rule]]
+id = "char-zero"
+kind = "auto"
+match = '\bChar::ZERO\b'
+why = "`Char::ZERO` yok"
+replace = ''''\0''''
+
+[[rule]]
+id = "log-emit"
+kind = "auto"
+match = '^(\s*)([A-Za-z_.:]+)\.(trace|debug|info|notice|warn|error|fatal) &\.emit\((.+)\)\s*$'
+why = "iyi'nin günlüğü veriyi çağrının kendisinde alır"
+replace = '$1$2.$3($4) if $2.$3?'
+
+[[rule]]
+id = "range-new"
+kind = "auto"
+match = '\bRange\.new\(((?:[^,()]|\([^()]*\))+), ((?:[^,()]|\([^()]*\))+)\)'
+why = "iyi'nin `Range.new`u üçüncü parametreyi de ister"
+replace = '($1..$2)'
+
+[[rule]]
+id = "letter-range"
+kind = "auto"
+match = '\("( )"\.\."( )"\)\.to_a\b'
+why = "iyi'de metin aralığı gezilmez, harf aralığı gezilir"
+replace = """('$1'..'$2').to_a.map(&.to_s)"""
+
+[[rule]]
+id = "time-parse"
+kind = "auto"
+match = '\bTime\.(parse|parse_utc|parse_local)\('
+why = "iyi'nin `Time.parse`ı hatayı döndürür, fırlatmaz"
+replace = "TimeText.$1("
+
+[[rule]]
+id = "split-empty"
+kind = "auto"
+match = '\.split\(//\)'
+why = "iyi'nin `split`i desen almaz"
+replace = ".chars.map(&.to_s)"
