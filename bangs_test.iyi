@@ -20,3 +20,7 @@ end
 test "a bang on a block's fresh value is not needed" do
   assert_eq("end.uniq", with_bangs("end.uniq", bangs(["end.uniq!"])))
 end
+
+test "a project's own sort! keeps the name the rules give it" do
+  assert_eq("root.sort!", unbanged("root.sort!", ["def sort!\nend"]))
+end

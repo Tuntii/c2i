@@ -71,7 +71,8 @@ pub def unbanged(text : String, sources : Array(String)) : String
       (found[2] == "!" ? defs : plain) << found[1]
     end
   end
-  defs.uniq.reject { |name| plain.includes?(name) }.each do |name|
+  # `sort!` ve `merge!`in kurallarda kendi adı var: projenin def'i de onu alır.
+  defs.uniq.reject { |name| plain.includes?(name) || name == "sort" || name == "merge" }.each do |name|
     text = text.gsub(Regex.new("(\\.|^|[\\s(])#{name}!"), "\\1#{name}") if text.includes?("#{name}!")
   end
   text
