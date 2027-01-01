@@ -13,7 +13,7 @@ import std/process::{Process, ProcessResult}
 import mask::{mask, source?}
 import rules::{Rules}
 import check::{Report, scan_text}
-import exceptions::{exceptions}
+import exceptions::{exceptions, relayed}
 import packages::{Names, spaces}
 import mend::{mend, with_import}
 import shapes::{shapes}
@@ -95,7 +95,7 @@ pub def convert(into : String, rules : Rules, packages : Array(Names) = [] of Na
     text = shapes(text, version)
     if rules.throws?
       made = exceptions(text)
-      text = carried(made.text, THROWN)
+      text = carried(relayed(made.text), THROWN)
       edits += made.edits
     end
     written, count = rewrite(text, rules, packages)

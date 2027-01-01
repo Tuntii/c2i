@@ -11,9 +11,8 @@ import check::{scan, Report, Finding}
 import spec::{spec}
 import shapes::{literal, sampled, shapes, unleaked}
 import clash::{parted, unshadowed}
-import exceptions::{relayed}
 import ecr::{with_templates}
-import bangs::{unbanged, bangs, with_bangs}
+import bangs::{unbanged, bangs, with_bangs, clashing, told_apart}
 import guess::{unfolded}
 import mend::{with_import}
 import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
@@ -142,6 +141,7 @@ def mutate(project : String, into : String) : Nil
     sources[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
   end
   found = bangs(sources.values)
+  twins = clashing(sources.values)
   templates = {} of String => String
   Dir.glob("#{root}**/*.ecr").each do |path|
     text = source?(path)
@@ -157,10 +157,13 @@ def mutate(project : String, into : String) : Nil
   iyi_files(into).each do |path|
     text = source?(path)
     next unless text.is_a?(String)
-    apart = parted(text, sources)
+    name = path.gsub("\\", "/")[into.size + 1..-1]
+    told = told_apart(text, "#{name.chomp(".iyi")}.cr", sources, twins)
+    told.unclear.each { |one| puts "elle bak, ünlemlisi ünlemsizine karışmış olabilir: #{one}" }
+    apart = parted(told.text, sources)
     apart.renamed.each { |line| puts "aynı ada inen işlev ayrıldı: #{line}" }
     fixed = with_namesakes(with_templates(with_bangs(unshadowed(apart.text, sources), found), templates), named)
-    fixed = relayed(sampled(literal(unleaked(fixed, leaked.uniq))))
+    fixed = sampled(literal(unleaked(fixed, leaked.uniq)))
     save path, fixed unless fixed == text
   end
   found.unclear.each { |line| puts "elle bak, yerinde değişiklik düşmüş olabilir: #{line}" }

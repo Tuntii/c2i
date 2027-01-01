@@ -10,6 +10,7 @@ BANG  = Regex.new("[A-Za-z0-9_)\\]]\\.(sort|merge|sort_by|map|reverse|uniq|selec
 SORTS = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+sort!")
 OWN   = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+([a-z_]+)!")
 NAMED = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+(?:self\\.)?([a-z_][a-z0-9_]*)([!?]?)")
+SECTION = Regex.new("^# ── (.+\\.cr) ──$")
 FIELD = Regex.new("^(@[a-z_][a-z0-9_]*)\\.[a-z_]+!(.*)$")
 
 pub struct Bangs
@@ -60,7 +61,7 @@ pub def bangs(sources : Array(String)) : Bangs
 end
 
 # `migrate` projenin `def check!`ini `check` yazar; testler de öyle çağırmalı.
-# `check` de varsa hangisinin ne olduğu bilinmez, dokunulmaz.
+# `check` de varsa ünlemlisi `check_bang`dır (`told_apart`).
 pub def unbanged(text : String, sources : Array(String)) : String
   defs = [] of String
   plain = [] of String
@@ -75,6 +76,7 @@ pub def unbanged(text : String, sources : Array(String)) : String
   defs.uniq.reject { |name| plain.includes?(name) || name == "sort" || name == "merge" }.each do |name|
     text = text.gsub(Regex.new("(\\.|^|[\\s(])#{name}!"), "\\1#{name}") if text.includes?("#{name}!")
   end
+  clashing(sources).each { |name| text = text.gsub(Regex.new("(\\.|^|[\\s(])#{name}!"), "\\1#{name}_bang") }
   text
 end
 
@@ -83,4 +85,66 @@ pub def with_bangs(text : String, bangs : Bangs) : String
     kept = bangs.lines[line.strip]?
     kept ? "#{line[0, line.size - line.lstrip.size]}#{kept}" : line
   end.join("\n")
+end
+
+# `def x` de `def x!` de var: `migrate` ikisini tek ada indirir, `x!`in içindeki `x` kendini çağırır.
+pub def clashing(sources : Array(String)) : Array(String)
+  strict = [] of String
+  plain = [] of String
+  sources.each do |source|
+    mask(source).split("\n").each do |line|
+      next unless found = NAMED.match(line)
+      (found[2] == "!" ? strict : plain) << found[1]
+    end
+  end
+  # `sort!` ve benzerlerinin kendi kuralı var.
+  strict.uniq.select { |name| plain.includes?(name) && !(BANG === "x.#{name}!") }
+end
+
+pub struct Told
+  getter text : String
+  getter unclear : Array(String)
+
+  def initialize(@text : String, @unclear : Array(String))
+  end
+end
+
+# O adların ünlemlisi `x_bang` olur. Hangi `x`in ünlemli olduğunu dosyadaki sırası söyler;
+# sayılar tutmazsa dokunulmaz, adı döner. *own*: bölümsüz dosyanın kaynağı.
+pub def told_apart(text : String, own : String, sources : Hash(String, String), names : Array(String)) : Told
+  unclear = [] of String
+  names.each do |name|
+    word = Regex.new("(^|[^A-Za-z0-9_@:])#{name}([!?A-Za-z0-9_]?)")
+    lines = text.split("\n")
+    codes = mask(text).split("\n")
+    spots = {} of String => Array(Tuple(Int32, Int32))
+    file = own
+    codes.each_with_index do |code, row|
+      if part = SECTION.match(lines[row])
+        file = part[1].gsub("\\", "/")
+      end
+      code.scan(word) { |found| (spots[file] ||= [] of Tuple(Int32, Int32)) << {row, found.begin + found[1].size} if found[2].empty? }
+    end
+    spots.each do |from, places|
+      next unless source = sources[from]?
+      marks = [] of Bool
+      mask(source).split("\n").each do |code|
+        code.scan(word) { |found| marks << (found[2] == "!") if found[2].empty? || found[2] == "!" }
+      end
+      next unless marks.includes?(true)
+      if marks.size != places.size
+        unclear << "#{from}: #{name}!"
+        next
+      end
+      # Sondan başa: aynı satırdaki önceki yerler kaymaz.
+      places.size.times do |from_end|
+        at = places.size - 1 - from_end
+        next unless marks[at]
+        row, column = places[at]
+        lines[row] = "#{lines[row][0...column + name.size]}_bang#{lines[row][column + name.size..-1]}"
+      end
+    end
+    text = lines.join("\n")
+  end
+  Told.new(text, unclear)
 end
