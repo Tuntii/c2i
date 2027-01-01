@@ -331,7 +331,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
     if given
       seen = [] of String
       source = "#{helper.is_a?(String) ? with_aids(aid, helper, seen) : ""}\n#{with_aids(path, source, seen)}"
-      source = unbanged(source, sources)
+      source = unbanged(source, sources + [source])
     end
     made = spec(name, source, rules, reset, known)
     text = with_import(made.text, "compat/crystal")

@@ -253,3 +253,13 @@ test "a text is split by a pattern, scanned for a text and changed once" do
   assert_eq("xbaé", "abaé".sub({'a' => "x"}))
   assert_nil({"a" => 1}[nil.as(String?)]?)
 end
+
+test "collections of different types are equal by what they hold" do
+  a = {"x" => 1} of String => Int32 | String
+  assert({"x" => 1} == a)
+  assert(a == {"x" => 1})
+  assert(!({"x" => 2} == a))
+  assert([1, 2] == [1, 2] of Int32 | String)
+  assert(!([1] == ["a"]))
+  assert([[1]] == [[1] of Int32 | Nil])
+end

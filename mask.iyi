@@ -129,7 +129,8 @@ class Masker
   private def percent_open : Bool
     at = "wiqQrx".includes?(peek(1).to_s) ? 2 : 1
     return false unless "([{<|".includes?(peek(at).to_s)
-    at == 2 || !value_before?
+    # `raises %(x)`: önünde boşluk, ardında yoksa bölme değil dizedir.
+    at == 2 || !value_before? || peek(-1) == ' '
   end
 
   private def percent : Nil

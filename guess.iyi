@@ -33,6 +33,7 @@ YIELDS    = Regex.new("^expected block to return String, not ")
 UNREAD    = Regex.new("^can't resolve (?:return )?type ((?:[A-Z][A-Za-z0-9_]*::)+([A-Z][A-Za-z0-9_]*))")
 BASED     = Regex.new("^wrong number of arguments for 'U?Int[0-9]+#to_s' \\(given 2")
 INTO_IO   = Regex.new("([a-z_@][A-Za-z0-9_.]*)\\.to_s\\(([0-9]+), ([a-z_][a-z0-9_]*)\\)")
+UNMIXED   = Regex.new("^can't use (?:[A-Za-z0-9_]+::)*([A-Z][A-Za-z0-9_]*) in unions yet")
 OPERAND   = Regex.new("^@?[A-Za-z0-9_.]+")
 
 # `term/color_mode` -> `Term::ColorMode`
@@ -93,6 +94,11 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
   if (found = UNREAD.match(message)) && declares?(text, found[2])
     short = text.split("\n").map { |one| one.lstrip.starts_with?("#") ? one : one.gsub(Regex.new("(^|[^A-Za-z0-9_:])(?:::)?#{found[1]}\\b"), "\\1#{found[2]}") }.join("\n")
     made << Guess.new(name, short, "`#{found[1]}` kısa adıyla yazıldı")
+  end
+  # Trait birleşimde tip olamaz: kısıt düşer, değeri yine derleyici denetler.
+  if found = UNMIXED.match(message)
+    loose = Regex.new(" : (?:[A-Z][A-Za-z0-9_]*::)*#{found[1]}(?:\\([^()]*\\))?\\?")
+    made << Guess.new(name, lines.map { |one| one.includes?("def ") ? one.gsub(loose, "") : one }.join("\n"), "`#{found[1]}?` kısıtı kalktı")
   end
   if found = SECRET.match(message)
     last = found[1].split("::")[-1]

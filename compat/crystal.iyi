@@ -521,6 +521,15 @@ pub trait ArrayText
     all
   end
 
+  def ==(other : Array(U)) : Bool forall U
+    return false unless size == other.size
+    each_with_index do |one, index|
+      wanted = other[index]
+      return false unless one == wanted || wanted == one
+    end
+    true
+  end
+
   # Başka türden iki dizi toplanınca ikisini de tutan bir dizi çıkar.
   def +(other : Array(U)) : Array(Elem | U) forall U
     all = [] of Elem | U
@@ -795,12 +804,26 @@ pub class CustomIO < IyiIO
   end
 end
 
-pub trait NilKeys
+# Değer türü başka iki Hash da Crystal'de içeriğiyle karşılaştırılır.
+pub trait HashMore
+  type Key
+
+  def ==(other : Hash(Key, V2)) : Bool forall V2
+    return false unless size == other.size
+    each do |key, value|
+      return false unless other.has_key?(key)
+      wanted = other[key]
+      return false unless value == wanted || wanted == value
+    end
+    true
+  end
+
   # Anahtarı nil olabilen arama: nil hiçbir yerde yoktur.
   def []?(key : Nil) : Nil
     nil
   end
 end
 
-impl NilKeys for Hash(K, V) forall K, V
+impl HashMore for Hash(K, V) forall K, V
+  type Key = K
 end

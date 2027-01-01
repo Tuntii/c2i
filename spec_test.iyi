@@ -89,3 +89,10 @@ end
 test "a nameless one-line example is a test of its own" do
   assert_includes(written("describe A do\n  it { (a == 8).should be_true }\nend"), "test \"a_test 2\" do\n  assert((a == 8) == true)\nend")
 end
+
+test "an example told its place forgets it, and fail is a panic" do
+  made = written("def a(s, file = __FILE__, line = __LINE__)\n  it \"lexes \#{s}\", file, line do\n    fail \"no\"\n  end\nend\ndescribe A do\n  a %(\"x)\nend")
+  assert_includes(made, "  test \"lexes \#{s}\" do\n")
+  assert_includes(made, "    throw Exception.new(\"no\")\n")
+  assert_eq(2, made.split("\nend").size)
+end

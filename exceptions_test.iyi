@@ -58,7 +58,7 @@ test "inner blocks and trailing rescue" do
 end
 
 test "what cannot move stays" do
-  text = "def a\n  begin\n    return 1\n  rescue\n    2\n  end\nend"
+  text = "def a\n  begin\n    return 1 if x\n    2\n  rescue\n    2\n  end\nend"
   assert_eq(text, made(text))
 end
 
@@ -85,4 +85,14 @@ end
 test "a begin that closes its def defers, so its body may yield" do
   assert_eq("def a(&)\n  lock\n  defer unlock\n  yield\nend", made("def a(&)\n  lock\n  begin\n    yield\n  ensure\n    unlock\n  end\nend"))
   assert_eq("def q(&)\n  rs = go\n  defer rs.close\n  yield rs\nend", made("def q(&)\n  rs = go\n  yield rs ensure rs.close\nend"))
+end
+
+test "a retried yield becomes a call of the block" do
+  given = "def go(&)\n  3.times do |i|\n    begin\n      wait if i > 0\n      return yield\n    rescue e : Lost\n      drop e\n    end\n  end\nend"
+  assert_eq("def go(&block : -> R) forall R\n  3.times do |i|\n    begin\n      rescued2 = attempt do\n        wait if i > 0\n        block.call\n      end\n      case rescued2\n      when Lost\n        e = rescued2\n        drop e\n      when Exception\n        throw rescued2\n      else\n        return rescued2\n      end\n    end\n  end\nend", made(given))
+end
+
+test "what a begin with ensure made is still there after it" do
+  assert_includes(made("def a\n  begin\n    r = go\n  ensure\n    b = 1\n  end\n  r\nend"), "  r = begin\n    rescued1 = attempt do\n      go\n")
+  assert_eq("a || throw(A.new(1))", made("a || raise(A.new(1))"))
 end

@@ -15,6 +15,10 @@ import mend::{with_import}
 GROUP  = Regex.new("^(\\s*)(?:(?:describe|context)\\s.*\\bdo|module\\s+[A-Z][A-Za-z0-9_:]*)\\s*$")
 # `it { x.should eq 1 }`: adsız, tek satır.
 BARE   = Regex.new("^(\\s*)it \\{ (.+) \\}\\s*$")
+# `it "ad", file, line do`: iyi'de testin yeri verilmez.
+PLACED = Regex.new("\"(?:, (?:file: |line: )?(?:file|line)){1,2} do\\s*$")
+FAILED = Regex.new("^(\\s*)fail([ (])")
+TAKEN  = Regex.new("^include ([A-Z][A-Za-z0-9_]*)\\s*$")
 IT     = Regex.new("^(\\s*)it\\s.*\\bdo\\s*$")
 NEEDS  = Regex.new("^\\s*require\\s+\"(?:\\.\\.?/(?:.*/)?([^/\"]+))?")
 AFTER  = Regex.new(" ((?:if|unless) .+)$")
@@ -58,6 +62,10 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "import #{from}::*" if from && packages.empty?
       next
     end
+    # `include Proje`: adları zaten tek tek import edildi.
+    if (taken = TAKEN.match(masked)) && packages.any? { |one| one.types.keys.any?(&.starts_with?("#{taken[1]}::")) }
+      next
+    end
     if (group = GROUP.match(masked)) && !fixture?(code, index)
       open << group[1]
       next
@@ -78,7 +86,7 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
     end
     if IT.match(masked)
       margin = line.size - line.lstrip.size
-      line = line.sub("it ", "test ")
+      line = line.sub("it ", "test ").sub(PLACED, "\" do")
       tests += 1
       body << line
       body << "#{" " * (margin + 2)}before_each" if reset
@@ -110,6 +118,7 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "#{spread[1]}assert_eq(#{spread[3]}"
       next
     end
+    line = line.sub(FAILED, "\\1raise\\2") unless source.includes?("def fail")
     body << (expectation(line) || line)
   end
   joined = shown(body).join("\n")
