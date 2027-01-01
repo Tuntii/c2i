@@ -96,3 +96,7 @@ test "an example told its place forgets it, and fail is a panic" do
   assert_includes(made, "    throw Exception.new(\"no\")\n")
   assert_eq(2, made.split("\nend").size)
 end
+
+test "a message after the expectation goes" do
+  assert_includes(written("describe A do\n  it \"b\" do\n    w.count.should eq(0), \"not met\"\n  end\nend"), "  assert_eq(0, w.count)")
+end

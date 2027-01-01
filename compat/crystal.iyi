@@ -414,6 +414,10 @@ pub trait CrystalText
     byte_part(from, bytesize)
   end
 
+  def to_i32 : Int32
+    to_i
+  end
+
   # `rindex!`, `index!`
   def last_at(wanted : Char | String) : Int32
     rindex(wanted) || raise "nil where a value was expected"

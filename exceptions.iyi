@@ -159,6 +159,8 @@ TAKES = Regex.new("^(\\s*(?:pub |private |protected )*def [^&]*)&([a-z_]*)\\)(\\
 # Değersiz `yield`; değer vereni `PASSED`.
 BARE   = Regex.new("(^|[^A-Za-z0-9_.:@])yield(?:\\s*$| (?:if|unless)\\b| ?[)}])")
 CALL   = Regex.new("(^|[^A-Za-z0-9_.:@])yield ([a-z_][A-Za-z0-9_]*)\\s*$")
+TOLD   = Regex.new("^(\\s*(?:pub |private |protected )*def [^&]*&)([a-z_]*) : [^)]*\\)")
+FULL   = Regex.new("(^|[^A-Za-z0-9_.:@])yield ([^ (){}][^(){}]*?)\\s*$")
 PASSED = Regex.new("(^|[^A-Za-z0-9_.:@])yield\\b")
 
 # `attempt`in bloğunda `yield` yazılamaz: def bloğu değer olarak alır, `yield` `block.call` olur.
@@ -170,12 +172,31 @@ def capturing(lines : Array(String), codes : Array(String), at : Int32) : Array(
   end
   return nil if top < 0
   head = TAKES.match(codes[top])
-  return nil unless head
+  typed_head = TOLD.match(codes[top])
+  return nil unless head || typed_head
   bottom = top + 1
   while bottom < codes.size && codes[bottom].rstrip != "#{" " * indent(codes[top])}end"
     bottom += 1
   end
   body = codes[top...bottom]
+  if typed_head
+    # Blok zaten tipli: yalnız adı ve çağrıları değişir.
+    return nil if body[1..-1].any? { |code| PASSED === code && !(BARE === code) && !(FULL === code) }
+    name = typed_head[2].empty? ? "block" : typed_head[2]
+    made = lines.dup
+    from = typed_head.begin(2)
+    made[top] = "#{lines[top][0...from]}#{name}#{lines[top][from + typed_head[2].size..-1]}"
+    (top + 1...bottom).each do |row|
+      if full = FULL.match(codes[row])
+        at = full.begin + full[1].size
+        made[row] = "#{made[row][0...at]}#{name}.call(#{made[row][at + 6, full[2].size]})"
+      else
+        made[row] = called_bare(made[row], name)
+      end
+    end
+    return made
+  end
+  return nil unless head
   given = ""
   unless body.none? { |code| PASSED === code && !(BARE === code) }
     # `yield build`: verilenin tipi `def build : T`den bilinir.
@@ -195,12 +216,17 @@ def capturing(lines : Array(String), codes : Array(String), at : Int32) : Array(
       from = found.begin + found[1].size
       made[row] = "#{made[row][0...from]}#{name}.call(#{found[2]})#{made[row][from + 6 + found[2].size..-1]}"
     end
-    while found = BARE.match(mask(made[row]))
-      from = found.begin + found[1].size
-      made[row] = "#{made[row][0...from]}#{name}.call#{made[row][from + 5..-1]}"
-    end
+    made[row] = called_bare(made[row], name)
   end
   made
+end
+
+def called_bare(line : String, name : String) : String
+  while found = BARE.match(mask(line))
+    from = found.begin + found[1].size
+    line = "#{line[0...from]}#{name}.call#{line[from + 5..-1]}"
+  end
+  line
 end
 
 # `ensure`nin satırları `defer` olarak; birden çok satır bir bloğa girer.

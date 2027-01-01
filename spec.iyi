@@ -159,6 +159,7 @@ def level(line : String) : Int32
   depth
 end
 
+NOTED = Regex.new("^([a-z_]+\\(.*\\)), \"[^\"]*\"$")
 PLACE = Regex.new(",\\s*file:\\s*[^ ,]+,\\s*line:\\s*[^ ,]+\\s*$")
 
 # `X.should eq(Y)` -> `assert_eq(Y, X)`. Satıra sığmayan beklentide nil.
@@ -180,6 +181,10 @@ def expectation(line : String) : String?
   end
   wanted = line[found.end - 1..-1].strip
   return nil unless balanced?(subject) && balanced?(wanted)
+  # `eq(0), "neden"`: iletisi düşer.
+  if (noted = NOTED.match(mask(wanted))) && balanced?(noted[1])
+    wanted = wanted[0...noted[1].size]
+  end
   wanted = bare(wanted)
   matcher, _, given = wanted.partition(" ")
   if (paren = wanted.index("(")) && paren < matcher.size

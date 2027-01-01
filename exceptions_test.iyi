@@ -96,3 +96,9 @@ test "what a begin with ensure made is still there after it" do
   assert_includes(made("def a\n  begin\n    r = go\n  ensure\n    b = 1\n  end\n  r\nend"), "  r = begin\n    rescued1 = attempt do\n      go\n")
   assert_eq("a || throw(A.new(1))", made("a || raise(A.new(1))"))
 end
+
+test "a typed block is kept as it is and called" do
+  text = made("def go(& : Tx -> T) : T? forall T\n  tx = open\n  begin\n    res = yield tx\n  rescue e\n    drop e\n  end\nend")
+  assert_includes(text, "def go(&block : Tx -> T) : T? forall T")
+  assert_includes(text, "res = block.call(tx)")
+end

@@ -337,7 +337,35 @@ pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Na
     edits += n
     body << line
   end
-  {widened(unrolled(decided(with_imports(body, imports)))), edits}
+  {loosened(widened(unrolled(decided(with_imports(body, imports))))), edits}
+end
+
+METHOD = Regex.new("^(\\s+)(?:[a-z]+ )*def ((?:self\\.)?[a-z_][A-Za-z0-9_]*[?!]?)")
+LOOSE  = Regex.new(" : Enumerable( = |,|\\))")
+
+# iyi'de `Tuple`, `Range` ve `Hash` `Enumerable` değildir: metodun kısıtı düşer, verileni derleyici
+# yine denetler. Aynı türde adaşı olan def'te kısıt hangisinin çağrılacağını seçer, kalır.
+pub def loosened(text : String) : String
+  return text unless LOOSE === text
+  lines = text.split("\n")
+  owners = [] of Tuple(Int32, Int32)
+  places = {} of Int32 => String
+  counts = {} of String => Int32
+  lines.each_with_index do |line, index|
+    next if line.strip.empty? || line.lstrip.starts_with?("#")
+    depth = line.size - line.lstrip.size
+    while !owners.empty? && owners[-1][0] >= depth
+      owners.pop
+    end
+    if found = METHOD.match(line)
+      key = "#{owners.empty? ? -1 : owners[-1][1]} #{found[2]}"
+      places[index] = key
+      counts[key] = (counts[key]? || 0) + 1
+    end
+    owners << {depth, index}
+  end
+  places.each { |index, key| lines[index] = lines[index].gsub(LOOSE, "\\1") if counts[key] == 1 }
+  lines.join("\n")
 end
 
 SIZED  = Regex.new("^(\\s*)(?:[a-z]+ )*def .* : (Int64|UInt64|Int16|UInt16|Int8|UInt8|UInt32|Float64)\\s*$")

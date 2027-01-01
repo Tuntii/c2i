@@ -4,7 +4,7 @@ import std/file::{File}
 import mask::{source?}
 import rules::{Rules, DEFAULT}
 import packages::{Names}
-import convert::{decided, rewrite, unrolled, widened}
+import convert::{decided, loosened, rewrite, unrolled, widened}
 
 def converted(text : String, extra : String = "") : String
   rules = Rules.new
@@ -155,4 +155,7 @@ test "Enumerable is the library's, and not a part of a union" do
   made = converted("module a\n\ndef go(args : Enumerable? = nil, x : Enumerable)\nend")
   assert_includes(made, "def go(args = nil, x : Enumerable)")
   assert_includes(made, "import std/enumerable::{Enumerable}")
+  assert_includes(converted("module a\n\nclass B\n  def go(x : Enumerable, y : Int32)\n  end\nend"), "  def go(x, y : Int32)")
+  two = "class B\n  def go(x : Enumerable)\n  end\n\n  def go(x)\n  end\nend"
+  assert_eq(two, loosened(two))
 end

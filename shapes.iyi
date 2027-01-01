@@ -75,6 +75,16 @@ pub def classed(line : String) : String
   "#{made}\n\n#{head}#{name}=(value : #{type})\n#{pad}  @@#{name} = value\n#{pad}end"
 end
 
+GIVEN = Regex.new("^(\\s*(?:[a-z]+ )*def (?:self\\.)?[a-z_][A-Za-z0-9_]*[?!]?(?:\\(.*\\))?) : (.+)$")
+
+# `migrate --annotate` testte gördüğü türü imzaya yazar: `: ::DummyDriver`. Projede olmayan türün dönüş tipi düşer.
+pub def unleaked(text : String, names : Array(String)) : String
+  return text if names.empty?
+  leaked = Regex.new("(^|[^A-Za-z0-9_:])::(#{names.join("|")})\\b")
+  return text unless leaked === text
+  text.split("\n").map { |line| (found = GIVEN.match(line)) && leaked === found[2] ? found[1] : line }.join("\n")
+end
+
 pub def shapes(text : String, version : String) : String
   text = text.gsub(VERSION, version.inspect) if VERSION === text
   lines = text.split("\n").map { |line| classed(recorded(line)).gsub(SPLIT, "\\1\\2.not_nil") }.join("\n").split("\n").map do |line|

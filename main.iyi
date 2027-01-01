@@ -9,7 +9,7 @@ import mask::{mask, source?}
 import rules::{Rules, DEFAULT}
 import check::{scan, Report, Finding}
 import spec::{spec}
-import shapes::{shapes}
+import shapes::{shapes, unleaked}
 import clash::{parted, unshadowed}
 import ecr::{with_templates}
 import bangs::{unbanged, bangs, with_bangs}
@@ -17,7 +17,7 @@ import guess::{unfolded}
 import mend::{with_import}
 import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
 import extend::{absorbed, extended, fleshed?, homes?, mixins, reachable, reaches?, rewrapped, stubs, taken_in, unwrapped, without}
-import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names}
+import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names, spaces}
 
 AGENT  = {{ read_file("rules/ajan.md") }}
 COMPAT = {{ read_file("compat/http.iyi") }}
@@ -146,12 +146,19 @@ def mutate(project : String, into : String) : Nil
     templates[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
   end
   named = exports(into)
+  leaked = [] of String
+  Dir.glob("#{project.gsub("\\", "/")}/spec/**/*.cr").each do |path|
+    text = source?(path)
+    spaces(text).each { |full, kind| leaked << full if kind != "constant" && !full.includes?("::") } if text.is_a?(String)
+  end
+  sources.values.each { |text| spaces(text).each { |full, _| leaked.delete(full) } }
   iyi_files(into).each do |path|
     text = source?(path)
     next unless text.is_a?(String)
     apart = parted(text, sources)
     apart.renamed.each { |line| puts "aynı ada inen işlev ayrıldı: #{line}" }
     fixed = with_namesakes(with_templates(with_bangs(unshadowed(apart.text, sources), found), templates), named)
+    fixed = unleaked(fixed, leaked.uniq)
     save path, fixed unless fixed == text
   end
   found.unclear.each { |line| puts "elle bak, yerinde değişiklik düşmüş olabilir: #{line}" }
