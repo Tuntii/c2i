@@ -90,4 +90,6 @@ end
 
 test "a mixin whose every def stays out is still there to include" do
   assert_includes(rewrapped("module p\n\n# ── a/parser.cr ──\ndef parse(s)\nend\n", "Parser", ["parse"]), "module Parser\nend")
+  made = rewrapped("module p\n\n# ── a/parser.cr ──\ndef parse(s : String, options = Options.new) : Node\nend\n", "Parser", ["parse"])
+  assert_includes(made, "pub def parse(s : String, options : Options = Options.new) : Node\n")
 end

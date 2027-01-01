@@ -412,12 +412,20 @@ pub def rewrapped(text : String, name : String, kept : Array(String) = [] of Str
     if member?(head) && !called
       chunk.each { |line| inside << (line.empty? ? "" : "  #{line.starts_with?("pub ") ? line[4..-1] : line}") }
     else
-      chunk.each { |line| outside << line }
+      chunk.each { |line| outside << (called && line == head ? shown(line) : line) }
     end
   end
   # Hepsi dışarıda kaldıysa boş sarmal gerekir: `include` başka bir türü bulmasın.
   return text if inside.empty? && !left
   (lines[0..from] + outside + ["module #{name}"] + inside + ["end", ""] + lines[stop..-1]).join("\n")
+end
+
+MADE = Regex.new("([(,] ?)([a-z_][a-z0-9_]*) = ([A-Z][A-Za-z0-9_:]*)\\.new\\b")
+
+# Modülün adıyla dışarıdan çağrılan def dışa açılır; `x = T.new` parametresi tipini söyler (R-2).
+def shown(head : String) : String
+  line = head.gsub(MADE, "\\1\\2 : \\3 = \\3.new")
+  line.starts_with?("def ") ? "pub #{line}" : line
 end
 
 def member?(head : String) : Bool
