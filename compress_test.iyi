@@ -15,6 +15,9 @@ test "writers compress what they are given" do
   ZlibWriter.open(zlib) { |io| io << LONG }
   DeflateWriter.open(raw) { |io| }
   assert(gzip.to_s.bytesize < 5000)
+  once = Memory.new
+  GzipWriter.open(once) { |io| io << "kısa" }
+  assert_eq(Gzip.compress("kısa"), once.to_s)
   assert_eq(LONG + "son", Gzip.decompress(gzip.to_s))
   assert_eq(LONG, Zlib.decompress(zlib.to_s))
   assert_eq("", Deflate.decompress(raw.to_s))

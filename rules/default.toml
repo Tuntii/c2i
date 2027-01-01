@@ -336,7 +336,7 @@ replace = "FileType.from_filename"
 [[rule]]
 id = "file-open"
 kind = "auto"
-match = '\bFile\.(open|tempfile|tempname)\b'
+match = '\bFile\.(open|tempfile|tempname|touch)\b'
 why = "iyi'ninki `IO` ya da yol döndürür, Crystal'inki açık dosya"
 replace = "Files.$1"
 

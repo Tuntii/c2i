@@ -260,7 +260,6 @@ KNOWN = [(re.compile(kind), re.compile(name), why) for kind, name, why in (
     ("reason phrase", "", "adı olmayan kodda ve 413'te iki kütüphanenin metni ayrı"),
     ("header set-cookie", "", "iyi `Path`, `Max-Age` yazar, Crystal `path`, `max-age`"),
     ("header (content-length|transfer-encoding)", "GET /big ", "iyi bütün gövdeyi boyuyla, Crystal parçalı gönderir"),
-    ("header content-length", "big.js Accept-Encoding|HEAD gzip$", "iyi'nin sıkıştırdığı 6 bayt uzun (gövde açılınca aynı, o ayrıca karşılaştırılır)"),
     ("body|header content-length", "custom: ((GET|HEAD) /(send/none|status/abc) |raw bad chunk$)", "hatanın cümlesini iki standart kütüphane ayrı yazar"),
     ("number of answers", "GET /(status/(204|304)|hello.txt%00)|HEAD /hello.txt%00", "Crystal gövdesi olmaması gereken cevaba gövde yazar"),
     ("", ": (no Host|broken header|no version|garbage|bad Content-Length)$", "iyi'nin sunucusu bozuk isteği kendisi 400 ile geri çevirir"),

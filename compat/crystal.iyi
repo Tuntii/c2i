@@ -795,6 +795,10 @@ pub class Files
   def self.tempfile(prefix : String = "", suffix : String = "") : FileIO
     open(File.tempfile(prefix, suffix), "w+")
   end
+
+  def self.touch(path : String | Path, time : Time = Time.utc) : Nil
+    File.touch(path, time.to_unix)
+  end
 end
 
 # `class X < IO`: Crystal'in `IO`'sunun alanı yoktur, iyi'ninki bir dosya ister.

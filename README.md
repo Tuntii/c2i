@@ -136,9 +136,14 @@ translate stays as it was, and the line is reported.
 - The converted Kemal answers real requests with its default settings. It serves static files, streams
   SSE and talks over WebSockets ([duman.iyi](bench/kemal-test/duman.iyi),
   [canli.iyi](bench/kemal-test/canli.iyi)).
-- Of Kemal's own 569 tests, 503 pass, 10 fail and 56 do not compile. That is one run on a Windows
-  machine on 1 January 2027; the count that keeps moving is on [iyi.tuntii.com](https://iyi.tuntii.com).
+- Of Kemal's own 600 tests, 534 pass, 10 fail and 56 do not compile. That is one run on a Windows
+  machine on 2 January 2027; the count that keeps moving is on [iyi.tuntii.com](https://iyi.tuntii.com).
   [kos.py](bench/kemal-test/kos.py) does the counting, with a spec helper written by hand.
+- Kemal's tests are converted by the same tool, so a mistake could hide in both. To catch those,
+  [esit.py](bench/kemal-esit/esit.py) sends the same 479 raw requests to the original and the converted Kemal,
+  under two configurations, and compares status, headers, body and how the connection ends. The first run
+  found that static files were never compressed. Now every difference left has a known reason, listed in the
+  script; most come from the two standard HTTP libraries.
 
 | Shard | Modules | Compile | Its own tests |
 | --- | --- | --- | --- |

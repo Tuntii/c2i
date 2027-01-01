@@ -66,10 +66,15 @@ Kemal'in kendi testlerinden 343'ünü geçiyor. Neyin farklı, neyin eksik oldu�
 
 Elle bitirilmeyen, doğrudan `convert` çıktısı olan Kemal 1.15.0'ın 19 modülünün 19'u derleniyor, elle bakılacak 18 yer
 kalıyor. Varsayılan ayarla gerçek istek karşılıyor: statik dosya sunuyor, SSE parça parça akıyor, WebSocket konuşuyor
-([duman.iyi](bench/kemal-test/duman.iyi), [canli.iyi](bench/kemal-test/canli.iyi)). Kemal'in 569
-testinden 503'ü geçiyor, 10'u kalıyor, 56'sı derlenmiyor. Bu, 1 Ocak 2027'de bir Windows makinesindeki tek koşu; güncel
+([duman.iyi](bench/kemal-test/duman.iyi), [canli.iyi](bench/kemal-test/canli.iyi)). Kemal'in 600
+testinden 534'ü geçiyor, 10'u kalıyor, 56'sı derlenmiyor. Bu, 2 Ocak 2027'de bir Windows makinesindeki tek koşu; güncel
 sayı [iyi.tuntii.com](https://iyi.tuntii.com)'da.
 Ölçen: [bench/kemal-test/kos.py](bench/kemal-test/kos.py).
+
+Testleri de aynı araç çevirdiği için bir hata ikisinde birden gizlenebilir. Onu [esit.py](bench/kemal-esit/esit.py)
+yakalar: asıl Kemal'e ve çevrilmişine aynı 479 ham isteği iki ayrı ayarla atar; durumu, başlıkları, gövdeyi ve
+bağlantının nasıl bittiğini karşılaştırır. İlk koşusu statik dosyaların hiç sıkıştırılmadığını buldu. Şimdi kalan her
+farkın nedeni biliniyor ve betikte yazılı; çoğu iki standart HTTP kütüphanesinden geliyor.
 
 ## Kemal'in shard'ları
 

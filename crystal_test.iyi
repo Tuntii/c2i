@@ -1,6 +1,6 @@
 module crystal_test
 
-import std/time
+import std/time::{Time}
 import std/slice::{Bytes}
 import std/file::{File}
 import std/io::{Memory}
@@ -157,6 +157,9 @@ test "a temporary file is open and has a path" do
   file.print("abc")
   file.close
   assert_eq("abc", Files.open(file.path) { |f| f.read_all })
+  Files.touch(file.path, Time.unix(1_700_000_000))
+  changed = File.info?(file.path)
+  assert_eq(Time.unix(1_700_000_000), changed ? changed.modification_time.as_time : nil)
   File.delete(file.path)
 end
 
