@@ -263,3 +263,7 @@ test "collections of different types are equal by what they hold" do
   assert(!([1] == ["a"]))
   assert([[1]] == [[1] of Int32 | Nil])
 end
+
+test "a part of a second is a span" do
+  assert_eq(0.25.seconds, 250.milliseconds)
+end

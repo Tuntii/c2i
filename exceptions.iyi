@@ -147,6 +147,14 @@ def trailer(line : String, code : String, number : Int32) : Array(String)?
   made
 end
 
+# Onarım için: *line*'daki `yield`in def'i bloğu değer olarak alır.
+pub def captured(text : String, line : Int32) : String?
+  lines = text.split("\n")
+  return nil if line < 1 || line > lines.size
+  made = capturing(lines, mask(text).split("\n"), line - 1)
+  made ? made.join("\n") : nil
+end
+
 TAKES = Regex.new("^(\\s*(?:pub |private |protected )*def [^&]*)&([a-z_]*)\\)(\\s*:\\s*[^&]+)?$")
 # Değersiz `yield`; değer vereni `PASSED`.
 BARE   = Regex.new("(^|[^A-Za-z0-9_.:@])yield(?:\\s*$| (?:if|unless)\\b| ?[)}])")

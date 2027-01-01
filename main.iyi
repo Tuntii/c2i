@@ -15,7 +15,7 @@ import ecr::{with_templates}
 import bangs::{unbanged, bangs, with_bangs}
 import mend::{with_import}
 import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
-import extend::{absorbed, extended, homes?, mixins, reachable, reaches?, rewrapped, taken_in, unwrapped, without}
+import extend::{absorbed, extended, fleshed?, homes?, mixins, reachable, reaches?, rewrapped, stubs, taken_in, unwrapped, without}
 import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names}
 
 AGENT  = {{ read_file("rules/ajan.md") }}
@@ -215,7 +215,7 @@ def reopen(into : String, rules : Rules) : Array(String)
           texts[owner] = absorbed(texts[owner], name, texts[name])
           texts.delete(name)
           File.delete("#{root}#{name}.iyi")
-          texts.keys.each { |one| texts[one] = texts[one].gsub("import #{name}\n", "import #{owner}\n").gsub("import #{name}::", "import #{owner}::").gsub("#{qualified(name)}::", "#{qualified(owner)}::") }
+          texts.keys.each { |one| texts[one] = moved_to(texts[one], name, owner) }
           puts "#{name} -> #{owner}: birbirine muhtaç, tek modül oldu"
         else
           texts[name] = with_import(texts[name], owner)
@@ -223,12 +223,40 @@ def reopen(into : String, rules : Rules) : Array(String)
       end
     end
   end
+  forward(texts).each do |name, owner|
+    File.delete("#{root}#{name}.iyi")
+    puts "#{name} -> #{owner}: türün adı birinde, gövdesi öbüründe; tek modül oldu"
+  end
   mix(texts).each do |name|
     File.delete("#{root}#{name}.iyi")
     puts "#{name}: `include` edildiği modüle katıldı"
   end
   texts.each { |name, text| save "#{root}#{name}.iyi", reachable(text, qualified(name)) }
   left
+end
+
+# Crystal'de önden duyurulan tür iyi'de ayrı bir tür olurdu: duyuran modül, gövdenin
+# durduğu modülün başına katılır. Dönen: kalkan modül -> katıldığı.
+def forward(texts : Hash(String, String)) : Hash(String, String)
+  gone = {} of String => String
+  texts.keys.each do |name|
+    text = texts[name]
+    # Projeden bir şey isteyen modül katılırsa döngü kurulabilir.
+    next if texts.keys.any? { |one| text.includes?("import #{one}\n") || text.includes?("import #{one}::") }
+    owners = stubs(text).map { |one| texts.keys.select { |other| other != name && fleshed?(texts[other], one) } }
+    next unless owners.size > 0 && owners.all? { |one| one.size == 1 && one[0] == owners[0][0] }
+    owner = owners[0][0]
+    texts[owner] = taken_in(texts[owner].split("\n").reject { |line| line == "import #{name}" || line.starts_with?("import #{name}::") }.join("\n"), name, text)
+    texts.delete(name)
+    texts.keys.each { |one| texts[one] = moved_to(texts[one], name, owner) unless one == owner }
+    texts[owner] = texts[owner].gsub("#{qualified(name)}::", "")
+    gone[name] = owner
+  end
+  gone
+end
+
+def moved_to(text : String, name : String, owner : String) : String
+  text.gsub("import #{name}\n", "import #{owner}\n").gsub("import #{name}::", "import #{owner}::").gsub("#{qualified(name)}::", "#{qualified(owner)}::")
 end
 
 # `include` edilen modüllerin sökülmüş sarmalını geri koyar; katılıp kalkan dosyaları döner.

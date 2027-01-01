@@ -310,6 +310,27 @@ def stopped(line : String, missing : Hash(String, String), names : Array(String)
   line
 end
 
+STUB = Regex.new("^(?:pub )?(?:abstract )?class ([A-Z][A-Za-z0-9_]*)$")
+
+# Yalnız adı duyurulmuş türler: `abstract class Connection` ve hemen `end`.
+pub def stubs(text : String) : Array(String)
+  lines = text.split("\n")
+  names = [] of String
+  lines.each_with_index do |line, index|
+    next unless found = STUB.match(line)
+    names << found[1] if index + 1 < lines.size && lines[index + 1] == "end"
+  end
+  names
+end
+
+# Türün gövdesi burada mı.
+pub def fleshed?(text : String, name : String) : Bool
+  lines = text.split("\n")
+  head = Regex.new("^(?:pub )?(?:abstract )?class #{name}\\b")
+  lines.each_with_index { |line, index| return true if head === line && index + 1 < lines.size && lines[index + 1] != "end" }
+  false
+end
+
 # *other*, tek başına duran karışım dosyasıdır; `include` edenin başına katılır, çünkü
 # modül kendisini `include` edenden önce tanımlanmalı.
 pub def taken_in(text : String, path : String, other : String) : String

@@ -66,7 +66,7 @@ def guessed?(iyi : String, into : String, name : String, said : String, edits : 
     files[short] = text if text.is_a?(String)
   end
   # Listenin başı hataya giden yoldur, hatanın kendisi değil.
-  errors_in(said).reject { |one| (one["message"].as_s? || "").starts_with?("instantiating ") }.first(3).each do |error|
+  errors_in(said).reject { |one| (one["message"].as_s? || "").starts_with?("instantiating ") }.first(6).each do |error|
     path = (error["file"].as_s? || "").gsub("\\", "/")
     message = error["message"].as_s? || ""
     short = files.keys.find { |one| path.ends_with?("/#{root.chomp("/").rpartition("/")[2]}/#{one}.iyi") || path == "#{one}.iyi" }

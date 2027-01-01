@@ -6,6 +6,7 @@ module guess
 import std/text
 import std/regex::{Regex}
 import mask::{mask}
+import exceptions::{captured}
 
 pub struct Guess
   getter path : String
@@ -94,6 +95,9 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
   if (found = UNREAD.match(message)) && declares?(text, found[2])
     short = text.split("\n").map { |one| one.lstrip.starts_with?("#") ? one : one.gsub(Regex.new("(^|[^A-Za-z0-9_:])(?:::)?#{found[1]}\\b"), "\\1#{found[2]}") }.join("\n")
     made << Guess.new(name, short, "`#{found[1]}` kısa adıyla yazıldı")
+  end
+  if message.starts_with?("can't use `yield` inside a proc literal or captured block") && (held = captured(text, line))
+    made << Guess.new(name, held, "`yield` `block.call` oldu")
   end
   # Trait birleşimde tip olamaz: kısıt düşer, değeri yine derleyici denetler.
   if found = UNMIXED.match(message)

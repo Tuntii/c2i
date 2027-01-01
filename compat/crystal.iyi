@@ -827,3 +827,17 @@ end
 impl HashMore for Hash(K, V) forall K, V
   type Key = K
 end
+
+pub trait PartSpans
+  # `0.5.seconds`
+  def seconds : Span
+    Span.new(nanoseconds: (self * 1_000_000_000).to_i64)
+  end
+
+  def milliseconds : Span
+    Span.new(nanoseconds: (self * 1_000_000).to_i64)
+  end
+end
+
+impl PartSpans for Float64
+end
