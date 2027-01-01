@@ -41,7 +41,9 @@ jobs:
           "$env:LOCALAPPDATA\Programs\iyi\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
       - name: Build
-        run: iyi build -o crystaltoiyi main.iyi
+        run: |
+          iyi build -o crystaltoiyi main.iyi
+          crystal build -o c2i-tree tree/tree.cr
 
       - name: Convert ornek/greeter (Linux and macOS)
         if: runner.os != 'Windows'

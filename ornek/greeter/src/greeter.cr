@@ -13,4 +13,17 @@ module Greeter
   rescue ex : NoName
     "Hello, stranger"
   end
+
+  class Door
+    getter steps = [] of String
+
+    def close : Nil
+      @steps << "close"
+    end
+
+    def close! : Nil
+      @steps << "lock"
+      close
+    end
+  end
 end

@@ -10,4 +10,10 @@ describe Greeter do
     expect_raises(Greeter::NoName, "nobody") { Greeter.greet([] of String) }
     Greeter.polite([] of String).should eq("Hello, stranger")
   end
+
+  it "keeps close! apart from close" do
+    door = Greeter::Door.new
+    door.close!
+    door.steps.should eq(["lock", "close"])
+  end
 end

@@ -5,6 +5,7 @@ import std/regex::{Regex}
 import std/file_utils::{FileUtils}
 import std/dir::{Dir}
 import std/json::{JSON}
+import std/process::{Process, ProcessResult}
 import mask::{mask, source?}
 import rules::{Rules, DEFAULT}
 import check::{scan, Report, Finding}
@@ -33,10 +34,11 @@ HELP = <<-TEXT
 
     crystaltoiyi check PROJE [--json] [--all] [--rules DOSYA]
         ne kendiliğinden geçer, ne elle bakılmalı, ne eksik
-    crystaltoiyi convert PROJE --out KLASÖR [--iyi22 YOL] [--iyi YOL] [--no-annotate]
+    crystaltoiyi convert PROJE --out KLASÖR [--iyi22 YOL] [--iyi YOL] [--tree YOL] [--no-annotate]
         iyi modüllerini, KALAN.md, kalan.json ve AJAN.md yazar
         --iyi22: `migrate` bilen iyi 0.22 (varsayılan: iyi)
         --iyi:   çıkanı denetleyen iyi (varsayılan: iyi)
+        --tree:  Crystal'i ayrıştıran tree/tree.cr (varsayılan: ./c2i-tree); yalnız `x` ile `x!` çakışınca gerekir
     crystaltoiyi spec KLASÖR|DOSYA --out KLASÖR [--in KLASÖR] [--rules DOSYA]
         `*_spec.cr` testlerini `*_test.iyi` olarak yazar
         --in: `convert`in çıktısı; türler oradan import edilir
@@ -141,7 +143,6 @@ def mutate(project : String, into : String) : Nil
     sources[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
   end
   found = bangs(sources.values)
-  twins = clashing(sources.values)
   templates = {} of String => String
   Dir.glob("#{root}**/*.ecr").each do |path|
     text = source?(path)
@@ -157,10 +158,7 @@ def mutate(project : String, into : String) : Nil
   iyi_files(into).each do |path|
     text = source?(path)
     next unless text.is_a?(String)
-    name = path.gsub("\\", "/")[into.size + 1..-1]
-    told = told_apart(text, "#{name.chomp(".iyi")}.cr", sources, twins)
-    told.unclear.each { |one| puts "elle bak, ünlemlisi ünlemsizine karışmış olabilir: #{one}" }
-    apart = parted(told.text, sources)
+    apart = parted(text, sources)
     apart.renamed.each { |line| puts "aynı ada inen işlev ayrıldı: #{line}" }
     fixed = with_namesakes(with_templates(with_bangs(unshadowed(apart.text, sources), found), templates), named)
     fixed = sampled(literal(unleaked(fixed, leaked.uniq)))
@@ -169,14 +167,39 @@ def mutate(project : String, into : String) : Nil
   found.unclear.each { |line| puts "elle bak, yerinde değişiklik düşmüş olabilir: #{line}" }
 end
 
-def bring(project : String, name : String, into : String, iyi22 : String) : Names
+# `x` ile `x!` ikisi de varsa `migrate` onları tek ada indirir. Ünlemlisi projenin kopyasında
+# `x_bang` olur; çevrilecek klasör döner, çakışma yoksa projenin kendisi.
+def untwinned(project : String, into : String, tree : String) : String
+  root = "#{project.gsub("\\", "/")}/"
+  files = {} of String => String
+  Dir.glob("#{root}{src,spec}/**/*.cr").each do |path|
+    text = source?(path)
+    files[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
+  end
+  twins = clashing(files.keys.select(&.starts_with?("src/")).map { |path| files[path] })
+  return project if twins.empty?
+  said = Process.run(tree, [project])
+  fail "#{twins.join("!, ")}! ile ünlemsizi ayrı def; yerlerini `#{tree}` bulur, o da çalışmadı (kur: crystal build -o c2i-tree tree/tree.cr)" unless said.is_a?(ProcessResult)
+  fail "#{tree}: #{said.stderr.strip}" unless said.success?
+  made = told_apart(said.stdout, files, twins)
+  fail made if made.is_a?(String)
+  copy = "#{into}.kaynak"
+  fail "#{copy} var; aracın geçici klasörü orada olacaktı" if File.exists?(copy)
+  FileUtils.cp_r(project, copy)
+  made.each { |path, text| save File.join(copy, path), text }
+  twins.each { |name| puts "#{name}! ile #{name} ayrı: ünlemlisi #{name}_bang oldu" }
+  copy
+end
+
+def bring(project : String, name : String, into : String, iyi22 : String, tree : String) : Names
   source = File.join(project, "lib/#{name}")
   apart = File.join(into, ".paket/#{name}")
   Dir.mkdir_p(File.dirname(apart))
-  if problem = migrate(iyi22, source, apart, false)
-    fail "#{name}: #{problem}"
-  end
-  mutate source, apart
+  given = untwinned(source, apart, tree)
+  problem = migrate(iyi22, given, apart, false)
+  mutate given, apart unless problem
+  FileUtils.rm_rf(given) unless given == source
+  fail "#{name}: #{problem}" if problem
   found = names(File.join(source, "src"), apart)
   root = apart.gsub("\\", "/")
   moving = iyi_files(apart) + Dir.glob("#{root}/src/**/*.ecr")
@@ -297,13 +320,14 @@ def mix(texts : Hash(String, String)) : Array(String)
   gone
 end
 
-def carry(project : String, into : String, iyi22 : String, iyi : String, annotate : Bool, rules : Rules) : Nil
+def carry(project : String, into : String, iyi22 : String, iyi : String, tree : String, annotate : Bool, rules : Rules) : Nil
   fail "#{into} dolu; elle yaptıkların ezilmesin diye üstüne yazılmaz" if File.exists?(into) && !Dir.empty?(into)
-  if problem = migrate(iyi22, project, into, annotate)
-    fail problem
-  end
-  mutate project, into
-  carried = packages(project, rules).map { |name| bring(project, name, into, iyi22) }
+  given = untwinned(project, into, tree)
+  problem = migrate(iyi22, given, into, annotate)
+  mutate given, into unless problem
+  FileUtils.rm_rf(given) unless given == project
+  fail problem if problem
+  carried = packages(project, rules).map { |name| bring(project, name, into, iyi22, tree) }
   FileUtils.rm_rf(File.join(into, ".paket")) unless carried.empty?
   left = reopen(into, rules)
   done = convert(into, rules, carried)
@@ -406,6 +430,7 @@ def run(args : Array(String)) : Nil
   given : String? = nil
   iyi22 = "iyi"
   iyi = "iyi"
+  tree = "./c2i-tree"
   rest = [] of String
   index = 0
   while index < args.size
@@ -427,6 +452,9 @@ def run(args : Array(String)) : Nil
     when "--iyi"
       index += 1
       iyi = args[index]? || fail("--iyi bir yol ister")
+    when "--tree"
+      index += 1
+      tree = args[index]? || fail("--tree bir yol ister")
     when "--no-annotate" then annotate = false
     else
       fail "bilinmeyen seçenek #{args[index]}" if args[index].starts_with?("--")
@@ -449,7 +477,7 @@ def run(args : Array(String)) : Nil
   when "convert"
     project = rest[1]? || fail("hangi proje? crystaltoiyi convert PROJE --out KLASÖR")
     fail "#{project} bir klasör değil" unless File.directory?(project)
-    carry(project, into || fail("--out KLASÖR gerekli"), iyi22, iyi, annotate, load_rules(project, named))
+    carry(project, into || fail("--out KLASÖR gerekli"), iyi22, iyi, tree, annotate, load_rules(project, named))
   when "spec"
     from = rest[1]? || fail("hangi testler? crystaltoiyi spec KLASÖR --out KLASÖR")
     fail "#{from} yok" unless File.exists?(from)

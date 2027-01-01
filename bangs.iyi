@@ -4,13 +4,13 @@ module bangs
 
 import std/text
 import std/regex::{Regex}
+import std/json::{JSON, Any}
 import mask::{mask}
 
 BANG  = Regex.new("[A-Za-z0-9_)\\]]\\.(sort|merge|sort_by|map|reverse|uniq|select|reject|compact|shuffle)!")
 SORTS = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+sort!")
 OWN   = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+([a-z_]+)!")
 NAMED = Regex.new("^\\s*(?:private\\s+|protected\\s+)?def\\s+(?:self\\.)?([a-z_][a-z0-9_]*)([!?]?)")
-SECTION = Regex.new("^# ── (.+\\.cr) ──$")
 FIELD = Regex.new("^(@[a-z_][a-z0-9_]*)\\.[a-z_]+!(.*)$")
 
 pub struct Bangs
@@ -101,50 +101,29 @@ pub def clashing(sources : Array(String)) : Array(String)
   strict.uniq.select { |name| plain.includes?(name) && !(BANG === "x.#{name}!") }
 end
 
-pub struct Told
-  getter text : String
-  getter unclear : Array(String)
-
-  def initialize(@text : String, @unclear : Array(String))
-  end
-end
-
-# O adların ünlemlisi `x_bang` olur. Hangi `x`in ünlemli olduğunu dosyadaki sırası söyler;
-# sayılar tutmazsa dokunulmaz, adı döner. *own*: bölümsüz dosyanın kaynağı.
-pub def told_apart(text : String, own : String, sources : Hash(String, String), names : Array(String)) : Told
-  unclear = [] of String
-  names.each do |name|
-    word = Regex.new("(^|[^A-Za-z0-9_@:])#{name}([!?A-Za-z0-9_]?)")
+# *tree*: `c2i-tree`nin yazdığı JSON. O adların ünlemlisi, yalnız ağacın gösterdiği yerlerde
+# `x_bang` olur. Dönen: değişen dosya -> yeni metni; okunamazsa nedeni.
+pub def told_apart(tree : String, files : Hash(String, String), names : Array(String)) : Hash(String, String) | String
+  found = JSON.parse?(tree)
+  rows = found ? found.as_h? : nil
+  return "ağaç okunamadı: #{tree[0, 200]}" unless rows
+  made = {} of String => String
+  rows.each do |path, places|
+    next unless text = files[path]?
     lines = text.split("\n")
-    codes = mask(text).split("\n")
-    spots = {} of String => Array(Tuple(Int32, Int32))
-    file = own
-    codes.each_with_index do |code, row|
-      if part = SECTION.match(lines[row])
-        file = part[1].gsub("\\", "/")
-      end
-      code.scan(word) { |found| (spots[file] ||= [] of Tuple(Int32, Int32)) << {row, found.begin + found[1].size} if found[2].empty? }
+    # Sondan başa: aynı satırdaki önceki yerler kaymaz.
+    (places.as_a? || [] of Any).reversed.each do |place|
+      name = place[0].as_s.chomp("!")
+      next unless names.includes?(name)
+      row = place[1].as_i.to_i - 1
+      line = lines[row]
+      from = place[2].as_i.to_i - 1
+      # Ağaç başka bir metni okumuş demektir; yanlış yeri değiştirmektense dur.
+      return "#{path}:#{row + 1}: ağacın gösterdiği yerde `#{name}!` yok" unless line[from, name.size + 1] == "#{name}!"
+      lines[row] = "#{line[0...from]}#{name}_bang#{line[from + name.size + 1..-1]}"
     end
-    spots.each do |from, places|
-      next unless source = sources[from]?
-      marks = [] of Bool
-      mask(source).split("\n").each do |code|
-        code.scan(word) { |found| marks << (found[2] == "!") if found[2].empty? || found[2] == "!" }
-      end
-      next unless marks.includes?(true)
-      if marks.size != places.size
-        unclear << "#{from}: #{name}!"
-        next
-      end
-      # Sondan başa: aynı satırdaki önceki yerler kaymaz.
-      places.size.times do |from_end|
-        at = places.size - 1 - from_end
-        next unless marks[at]
-        row, column = places[at]
-        lines[row] = "#{lines[row][0...column + name.size]}_bang#{lines[row][column + name.size..-1]}"
-      end
-    end
-    text = lines.join("\n")
+    fresh = lines.join("\n")
+    made[path] = fresh unless fresh == text
   end
-  Told.new(text, unclear)
+  made
 end

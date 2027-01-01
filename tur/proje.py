@@ -8,6 +8,7 @@ import kos
 
 NAME, RULES = sys.argv[1], sys.argv[2:3]
 SRC, OUT, TESTS, TOOL = f"/w/{NAME}", "/w/cikti", "/w/testler", "/w/crystaltoiyi"
+TREE = "/w/c2i-tree"
 START = time.time()
 said = {"name": NAME, "status": "failed", "errors": [], "steps": {}}
 
@@ -34,7 +35,7 @@ def convert():
     std = run("crystal", "env", "CRYSTAL_PATH")[1].strip()
     for more in ([], ["--no-annotate"]):
         shutil.rmtree(OUT, ignore_errors=True)
-        code, text = run(TOOL, "convert", SRC, "--out", OUT, *rules, *more, CRYSTAL_PATH=std)
+        code, text = run(TOOL, "convert", SRC, "--out", OUT, "--tree", TREE, *rules, *more, CRYSTAL_PATH=std)
         if code == 0:
             break
     else:
@@ -244,7 +245,10 @@ def main():
     shutil.copytree("/arac/tur/hiz" if NAME == "hiz" else f"/src/{NAME}", SRC, symlinks=True)
     shutil.copytree("/arac", "/w/arac", ignore=shutil.ignore_patterns(".git", "bench", "ornek"))
     since = time.time()
-    code, text = run("iyi", "build", "-o", TOOL, "main.iyi", cwd="/w/arac")
+    with ThreadPoolExecutor(2) as pool:
+        tree = pool.submit(run, "crystal", "build", "-o", TREE, "tree/tree.cr", cwd="/w/arac")
+        code, text = run("iyi", "build", "-o", TOOL, "main.iyi", cwd="/w/arac")
+    code, text = (code, text) if code else tree.result()
     step("tool", since)
     if code:
         return tell(errors=[["tool", text.strip()[-400:]]])

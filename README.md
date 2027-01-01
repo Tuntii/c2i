@@ -79,6 +79,7 @@ export PATH="$HOME/.local/bin:$PATH"
 git clone https://github.com/Tuntii/c2i
 cd c2i
 iyi build -o crystaltoiyi main.iyi
+crystal build -o c2i-tree tree/tree.cr
 ```
 
 On Windows, in PowerShell:
@@ -90,6 +91,7 @@ $env:PATH = "$env:LOCALAPPDATA\Programs\iyi\bin;$env:PATH"
 git clone https://github.com/Tuntii/c2i
 cd c2i
 iyi build -o crystaltoiyi main.iyi
+crystal build -o c2i-tree tree/tree.cr
 ```
 
 ## Three commands
@@ -117,7 +119,8 @@ hand, and blockers that need a design decision first. `--json` prints the same l
 1. `iyi migrate` from iyi 0.22 writes namespaces, imports, import cycles and missing types. iyi 0.23
    removes that command, so keep a 0.22 around and point to it with `--iyi22 PATH`. The types are read
    from your specs, which takes memory: Kemal just fitted in 5 GB with nothing else running.
-   `--no-annotate` skips that part.
+   `--no-annotate` skips that part. When a project has both `close` and `close!`, `./c2i-tree` (or
+   `--tree PATH`), which is Crystal's own parser, finds every `close!` and it becomes `close_bang`.
 2. crystaltoiyi translates calls to Crystal's library into iyi's, then asks the compiler (`--iyi PATH`)
    about the rest and adds the imports and return types it names.
 

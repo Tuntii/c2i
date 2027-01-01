@@ -11,6 +11,7 @@ Crystal projesini [iyi](https://github.com/iyilang/iyi)'ye taşır.
 
 ```sh
 iyi build -o crystaltoiyi main.iyi
+crystal build -o c2i-tree tree/tree.cr
 
 crystaltoiyi check ../kemal                       # ne geçer, ne kalır; hiçbir şey yazmaz
 crystaltoiyi convert ../kemal --out ../kemal-iyi  # modülleri ve kalan işi yazar
@@ -30,6 +31,8 @@ tasarım isteyen engel. `--json` aynı listeyi ajanlar için verir.
    türleri yazar. 0.23 bu komutu kaldırıyor, o yüzden 0.22 yanında durmalı:
    `--iyi22 YOL`. Türler projenin testlerinden okunur ve bellek ister (Kemal'de
    5 GB sınırına tek başına sığdı); `--no-annotate` bu adımı atlar.
+   Projede hem `close` hem `close!` varsa `./c2i-tree` (ya da `--tree YOL`), yani Crystal'in kendi
+   ayrıştırıcısı her `close!`u bulur; adı `close_bang` olur.
 2. Bu araç Crystal'in kütüphanesini iyi'ninkine çevirir ve kalanı derleyiciye
    sorar (`--iyi YOL`, ör. 0.23): eksik import'u ve dönüş tipini onun cevabından yazar.
 
