@@ -84,6 +84,11 @@ def measure(out, name):
         numbers = [int(x) for x in re.findall(re.escape(f"{name}_test.iyi") + r":(\d+)", said)]
         rest, first = without(text.split("\n"), numbers)
         if rest is None:
+            # Testin çağırdığı makronun içindeki hata: testin satırını yalnız uzun iz söyler.
+            ran = subprocess.run(["iyi", "check", "--error-trace", f"{name}_test.iyi"], capture_output=True, timeout=LIMIT, cwd=out)
+            numbers = [int(x) for x in re.findall(r"^In " + re.escape(f"{name}_test.iyi") + r":(\d+)", ran.stderr.decode("utf8", "replace"), flags=re.M)]
+            rest, first = without(text.split("\n"), numbers)
+        if rest is None:
             stuck = why
             break
         dropped.append(f"DERLENMEDI {first} :: {why}\n")

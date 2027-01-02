@@ -159,3 +159,7 @@ test "Enumerable is the library's, and not a part of a union" do
   two = "class B\n  def go(x : Enumerable)\n  end\n\n  def go(x)\n  end\nend"
   assert_eq(two, loosened(two))
 end
+
+test "a list of numbers of one type" do
+  assert(converted("x = UInt8[0x53, 1]\ny : UInt8[16]").includes?("x = ([0x53, 1] of UInt8)\ny : UInt8[16]"))
+end

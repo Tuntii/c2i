@@ -3,7 +3,7 @@
 # çevirir ve kalanı derleyiciye sorar.
 module convert
 
-import groups::{grouped}
+import groups::{grouped, matched}
 import extend::{carried}
 import std/text
 import std/regex::{Regex}
@@ -228,9 +228,17 @@ pub def braces(text : String) : String
   text
 end
 
+LISTED = Regex.new("(^|[^A-Za-z0-9_:.])((?:U?Int|Float)(?:8|16|32|64|128))\\[([^\\[\\]]*,[^\\[\\]]*)\\]")
+
+# `UInt8[1, 2]` -> `([1, 2] of UInt8)`; `UInt8[16]` tiptir, kalır.
+pub def listed(text : String) : String
+  return text unless LISTED === mask(text)
+  text.split("\n").map { |line| LISTED === mask(line) ? line.gsub(LISTED, "\\1([\\3] of \\2)") : line }.join("\n")
+end
+
 # Bir modülün metni: çağrı adları, otomatik kurallar, türler ve import'ları.
 pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Names) : Tuple(String, Int32)
-  text = grouped(text)
+  text = listed(matched(grouped(text)))
   known = rules.types.dup
   packages.each do |package|
     next if package.modules.any? { |name| text.includes?("module #{name}\n") }

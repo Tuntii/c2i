@@ -286,3 +286,12 @@ test "encoding keeps the bytes its block keeps" do
   assert_eq(3, "a b c".last_at(' '))
   assert_eq(1, "a b c".first_at(" "))
 end
+
+test "arrays of tuples compare member by member" do
+  assert([{1, 2}] == [{1_i64, 2_i64}])
+  assert(!([{1, 2}] == [{1_i64, 3_i64}]))
+end
+
+test "`times` without a block is a list" do
+  assert_eq("  ", 2.times.map { " " }.join(""))
+end

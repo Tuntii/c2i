@@ -39,6 +39,43 @@ def used(body : String, name : String) : String
   body
 end
 
+LAST  = Regex.new("\\$~")
+HEAD  = Regex.new("^(\\s*)(?:pub |private |protected )?def .*$")
+SHORT = Regex.new("\\.(any|all|none|one)\\? ?\\(?&\\.match\\(([^()]*)\\)\\)?")
+CALLED = Regex.new("(^|[^A-Za-z0-9_@:./])((?:/(?:\\\\.|[^/\\\\])+/[imx]*|@{0,2}[A-Za-z_][A-Za-z0-9_:.]*))\\.match\\(([^()]*)\\)")
+SPACED = Regex.new("([a-z_@][A-Za-z0-9_.]*) =~ (/(?:\\\\.|[^/\\\\])+/[imx]*)")
+TURNED = Regex.new("(/(?:\\\\.|[^/\\\\])+/[imx]*) =~ ([a-z_@][A-Za-z0-9_.]*)")
+
+# Crystal'in `$~`ı, def'in son eşleşmesi: iyi'de yok, def'in kendi değişkeni olur.
+pub def matched(text : String) : String
+  return text unless LAST === mask(text)
+  lines = text.split("\n")
+  at = 0
+  while at < lines.size
+    found = HEAD.match(mask(lines[at]))
+    stop = at + 1
+    while found && stop < lines.size && lines[stop].rstrip != "#{found[1]}end"
+      stop += 1
+    end
+    body = found && stop < lines.size ? lines[at + 1...stop] : nil
+    unless body && body.any? { |line| LAST === mask(line) } && body.none? { |line| line.includes?("$~ =") }
+      at += 1
+      next
+    end
+    made = body.map do |line|
+      next line if line.lstrip.starts_with?("#")
+      line = line.gsub(SHORT, ".\\1? { |one| !(last_match = one.match(\\2)).nil? }")
+      line = line.gsub(CALLED, "\\1(last_match = \\2.match(\\3))") unless line.includes?("last_match = ")
+      line = line.gsub(TURNED, "(last_match = \\1.match(\\2))").gsub(SPACED, "(last_match = \\2.match(\\1))")
+      line.gsub("$~?", "last_match").gsub(LAST, "last_match.not_nil")
+    end
+    pad = found ? found[1] : ""
+    lines = lines[0..at] + ["#{pad}  last_match = nil"] + made + lines[stop..-1]
+    at += made.size + 2
+  end
+  lines.join("\n")
+end
+
 def closing(code : String, from : Int32) : Int32?
   depth = 0
   at = from

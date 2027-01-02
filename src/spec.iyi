@@ -17,7 +17,7 @@ GROUP  = Regex.new("^(\\s*)(?:(?:describe|context)\\s.*\\bdo|module\\s+[A-Z][A-Z
 BARE   = Regex.new("^(\\s*)it \\{ (.+) \\}\\s*$")
 # `it "ad", file, line do`: iyi'de testin yeri verilmez.
 PLACED = Regex.new("\"(?:, (?:file: |line: )?(?:file|line)){1,2} do\\s*$")
-FAILED = Regex.new("^(\\s*)fail([ (])")
+FAILED = Regex.new("(^|\\{|\\bthen|\\|\\||&&)(\\s*)fail([ (])")
 TAKEN  = Regex.new("^include ([A-Z][A-Za-z0-9_]*)\\s*$")
 IT     = Regex.new("^(\\s*)it\\s.*\\bdo\\s*$")
 NEEDS  = Regex.new("^\\s*require\\s+\"(?:\\.\\.?/(?:.*/)?([^/\"]+))?")
@@ -40,6 +40,27 @@ end
 
 KIND = Regex.new("^(?:class|struct) [A-Z]")
 
+REOPENED = Regex.new("^class ((?:[A-Z][A-Za-z0-9_]*::)+([A-Z][A-Za-z0-9_]*))\\s*$")
+
+# Test projenin sınıfını yeniden açıyor: `class TOML::Lexer`. iyi'de tür başka dosyada
+# açılmaz; testin kendi `Lexer`ı ondan türer, test de onu kurar.
+# shortcut: nesneyi proje kuruyorsa eklenen metot onda yok, derleyici o testi söyler.
+pub def reborn(source : String, packages : Array(Names)) : String
+  found = mask(source).split("\n").compact_map { |line| REOPENED.match(line) }
+  found.each do |one|
+    full, name = one[1], one[2]
+    next unless packages.any? { |package| package.types.has_key?(full) } && !source.includes?("class #{name}\n")
+    source = source.gsub(Regex.new("(^|[^A-Za-z0-9_:])#{full}\\b"), "\\1#{name}")
+    first = true
+    source = source.split("\n").map do |line|
+      next line unless first && line.rstrip == "class #{name}"
+      first = false
+      "class #{name} < #{full}"
+    end.join("\n")
+  end
+  source
+end
+
 # Başka modülün makrosu testin sınıfına adıyla erişir, bunun için sınıf `pub` olmalı.
 def shown(lines : Array(String)) : Array(String)
   lines.map { |line| KIND === line ? "pub #{line}" : line.includes?("class_") ? classed(line) : line }
@@ -47,7 +68,7 @@ end
 
 # *reset*: projenin `Spec.before_each`i varsa her testin ilk satırı olur.
 pub def spec(name : String, source : String, rules : Rules, reset : Bool = false, packages : Array(Names) = [] of Names) : Spec
-  text = wired(braces(source))
+  text = wired(braces(reborn(source, packages)))
   code = mask(text).split("\n")
   body = ["module #{name}", ""]
   open = [] of String
@@ -120,7 +141,7 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "#{spread[1]}assert_eq(#{spread[3]}"
       next
     end
-    line = line.sub(FAILED, "\\1raise\\2") unless source.includes?("def fail")
+    line = line.sub(FAILED, "\\1\\2raise\\3") unless source.includes?("def fail")
     body << (expectation(line) || line)
   end
   joined = shown(body).join("\n")

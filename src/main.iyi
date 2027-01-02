@@ -15,9 +15,9 @@ import clash::{parted, unshadowed}
 import ecr::{with_templates}
 import bangs::{unbanged, bangs, with_bangs, clashing, told_apart}
 import guess::{unfolded}
-import mend::{with_import}
+import mend::{mend_test, with_import}
 import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
-import extend::{absorbed, extended, fleshed?, homes?, mixins, reachable, reaches?, rewrapped, stubs, taken_in, unwrapped, without}
+import extend::{absorbed, extended, fleshed?, homes?, marked, marks, mixins, reachable, reaches?, rewrapped, stubs, taken_in, unwrapped, without}
 import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names, spaces}
 
 AGENT  = {{ read_file("#{__DIR__}/rules/agent.md") }}
@@ -167,8 +167,9 @@ def mutate(project : String, into : String) : Nil
   found.unclear.each { |line| puts "elle bak, yerinde değişiklik düşmüş olabilir: #{line}" }
 end
 
-# `x` ile `x!` ikisi de varsa `migrate` onları tek ada indirir. Ünlemlisi projenin kopyasında
-# `x_bang` olur; çevrilecek klasör döner, çakışma yoksa projenin kendisi.
+# Çevrilecek klasör: değişiklik gerekmiyorsa projenin kendisi, gerekiyorsa `ÇIKTI.kaynak`taki kopyası.
+# `migrate` ve araç bloğun sonunu girintiden bulur, onun için kaynak önce Crystal'in biçimleyicisinden geçer.
+# `x` ile `x!` ikisi de varsa `migrate` onları tek ada indirir; ünlemlisi kopyada `x_bang` olur.
 def untwinned(project : String, into : String, tree : String) : String
   root = "#{project.gsub("\\", "/")}/"
   files = {} of String => String
@@ -176,19 +177,39 @@ def untwinned(project : String, into : String, tree : String) : String
     text = source?(path)
     files[path.gsub("\\", "/")[root.size..-1]] = text if text.is_a?(String)
   end
+  copy = "#{into}.kaynak"
+  fail "#{copy} var; aracın geçici klasörü orada olacaktı" if File.exists?(copy)
+  given = project
+  formatted(tree, project).each do |path, text|
+    FileUtils.cp_r(project, copy) if given == project
+    given = copy
+    save File.join(copy, path), text
+    files[path] = text
+  end
   twins = clashing(files.keys.select(&.starts_with?("src/")).map { |path| files[path] })
-  return project if twins.empty?
-  said = Process.run(tree, [project])
+  return given if twins.empty?
+  said = Process.run(tree, [given])
   fail "#{twins.join("!, ")}! ile ünlemsizi ayrı def; yerlerini `#{tree}` bulur, o da çalışmadı (kur: crystal build -o c2i-tree src/tree.cr)" unless said.is_a?(ProcessResult)
   fail "#{tree}: #{said.stderr.strip}" unless said.success?
   made = told_apart(said.stdout, files, twins)
   fail made if made.is_a?(String)
-  copy = "#{into}.kaynak"
-  fail "#{copy} var; aracın geçici klasörü orada olacaktı" if File.exists?(copy)
-  FileUtils.cp_r(project, copy)
+  FileUtils.cp_r(project, copy) if given == project
   made.each { |path, text| save File.join(copy, path), text }
   twins.each { |name| puts "#{name}! ile #{name} ayrı: ünlemlisi #{name}_bang oldu" }
   copy
+end
+
+# Biçimi bozuk dosyaların düzgün hâli. `c2i-tree` yoksa kaynak olduğu gibi çevrilir.
+def formatted(tree : String, project : String) : Hash(String, String)
+  made = {} of String => String
+  said = Process.run(tree, ["format", project])
+  return made unless said.is_a?(ProcessResult) && said.success?
+  rows = JSON.parse?(said.stdout)
+  rows = rows ? rows.as_h? : nil
+  return made unless rows
+  rows.each { |path, text| made[path] = text.as_s? || "" }
+  puts "#{made.size} dosya Crystal'in biçimleyicisinden geçti" unless made.empty?
+  made
 end
 
 def bring(project : String, name : String, into : String, iyi22 : String, tree : String) : Names
@@ -267,7 +288,9 @@ def reopen(into : String, rules : Rules) : Array(String)
     File.delete("#{root}#{name}.iyi")
     puts "#{name}: `include` edildiği modüle katıldı"
   end
-  texts.each { |name, text| save "#{root}#{name}.iyi", reachable(text, qualified(name)) }
+  blank = {} of String => String
+  texts.each { |name, text| marks(text).each { |mark| blank[mark] = qualified(name) } }
+  texts.each { |name, text| save "#{root}#{name}.iyi", reachable(marked(text, blank), qualified(name)) }
   left
 end
 
@@ -373,7 +396,36 @@ def with_aids(path : String, text : String, seen : Array(String)) : String
   end.join("\n")
 end
 
-def carry_specs(from : String, into : String, rules : Rules, given : String?) : Nil
+RAN = Regex.new("\\brun\\(\"(\\./[^\"]+)\"")
+
+# Makronun derlerken koştuğu program: `run("./support/gen")`. O da çevrilir ve testin yanına konur.
+def with_programs(text : String, root : String, into : String, given : String, rules : Rules, known : Array(Names)) : String
+  text.scan(RAN).map { |found| found[1] }.uniq.each do |asked|
+    paths = Dir.glob("#{root.gsub("\\", "/")}/**/#{File.basename(asked)}.cr")
+    source = paths.size == 1 ? source?(paths[0]) : nil
+    next unless source.is_a?(String)
+    name = "#{File.basename(asked)}_run"
+    made = with_import(spec(name, source, rules, false, known).text, "compat/crystal")
+    [into, given].uniq.each { |folder| save File.join(folder, "#{name}.iyi"), made }
+    text = text.gsub("run(\"#{asked}\"", "run(\"./#{name}\"")
+  end
+  text
+end
+
+# Test modüllerin yanında onarılır, sonra kendi yerine yazılır.
+def mended_test(iyi : String, given : String, name : String, text : String, target : String) : String
+  path = File.join(given, name)
+  return text if File.exists?(path)
+  save path, text
+  mend_test(iyi, given, name, [] of String)
+  made = source?(path)
+  File.delete(path)
+  return text unless made.is_a?(String)
+  save target, made
+  made
+end
+
+def carry_specs(from : String, into : String, rules : Rules, given : String?, iyi : String) : Nil
   folder = File.directory?(from)
   paths = folder ? Dir.glob("#{from.gsub("\\", "/")}/**/*_spec.cr").sorted : [from]
   fail "#{from} altında *_spec.cr yok" if paths.empty?
@@ -414,7 +466,9 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?) : 
     text = with_import(text, "std/time", "Time") if TIMED === mask(text)
     text = unfolded(text, modules)
     text = "@[Unsafe(\"test `uninitialized` ile bir ad ayırıyor, okumadan önce yazıyor\")]\n#{text}" if mask(text).includes?("= uninitialized ")
+    text = with_programs(text, root, into, given, rules, known) if given
     save target, text
+    text = mended_test(iyi, given, "#{name}.iyi", text, target) if given
     puts "#{name}.iyi: #{made.tests} test, elle: #{made.left.size}#{made.left.empty? ? "" : " (satır #{made.left.join(", ")})"}"
     puts "  `__DIR__` geçiyor: dosyanın yeri değişti, yolu denetle" if source.includes?("__DIR__")
   end
@@ -481,7 +535,7 @@ def run(args : Array(String)) : Nil
   when "spec"
     from = rest[1]? || fail("hangi testler? crystaltoiyi spec KLASÖR --out KLASÖR")
     fail "#{from} yok" unless File.exists?(from)
-    carry_specs(from, into || fail("--out KLASÖR gerekli"), load_rules(File.dirname(from), named), given)
+    carry_specs(from, into || fail("--out KLASÖR gerekli"), load_rules(File.dirname(from), named), given, iyi)
   else
     puts HELP
   end

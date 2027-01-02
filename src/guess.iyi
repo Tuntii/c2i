@@ -7,6 +7,7 @@ import std/text
 import std/regex::{Regex}
 import mask::{mask}
 import exceptions::{captured}
+import extend::{marked}
 
 pub struct Guess
   getter path : String
@@ -38,6 +39,19 @@ DEFINED   = Regex.new("^\\s*(?:[a-z]+ )*def .* : ([A-Z][A-Za-z0-9_:]*)$")
 LEAVING   = Regex.new("^(\\s*)return (.+)$")
 UNMIXED   = Regex.new("^can't use (?:[A-Za-z0-9_]+::)*([A-Z][A-Za-z0-9_]*) in unions yet")
 OPERAND   = Regex.new("^@?[A-Za-z0-9_.]+")
+
+EACH      = Regex.new("\\.(?:each|reverse_each)(?:_[a-z_]+)?(?:\\([^()]*\\))? do(?: \\|[^|]*\\|)?\\s*$")
+
+# *line*'da açılan `do`nun `end`i, sıfırdan sayılan yeri.
+def closing(lines : Array(String), line : Int32) : Int32?
+  row = lines[line - 1]
+  pad = " " * (row.size - row.lstrip.size)
+  stop = line
+  while stop < lines.size && lines[stop] != "#{pad}end"
+    stop += 1
+  end
+  stop < lines.size ? stop : nil
+end
 
 # `term/color_mode` -> `Term::ColorMode`
 def spoken(path : String) : String
@@ -91,6 +105,15 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
     if stop < lines.size && last >= line && lines[last].starts_with?("#{pad}  ") && !lines[last].starts_with?("#{pad}   ") && !lines[last].strip.starts_with?("end")
       made << Guess.new(name, with_line(text, last + 1, "#{pad}  (#{lines[last].strip}).to_s"), "bloğun değeri `to_s` ile metne çevrildi")
     end
+  end
+  # `each`in bloğundan dönen değer atılır; iyi onun tipini ilk çağrıdakine bağlıyor.
+  if message.starts_with?("type must be ") && EACH.match(mask(row)) && (stop = closing(lines, line))
+    pad = " " * (row.size - row.lstrip.size)
+    made << Guess.new(name, (lines[0...stop] + ["#{pad}  nil"] + lines[stop..-1]).join("\n"), "`each` bloğunun değeri atıldı")
+  end
+  # Ham belleğe dokunan kod Crystal'de de dokunuyordu; iyi bunun modülde yazmasını ister.
+  if message.includes?("is not marked unsafe") && !text.starts_with?("@[Unsafe")
+    made << Guess.new(name, "@[Unsafe(\"Crystal'deki aslı da ham belleğe dokunuyor\")]\n#{text}", "modül `@[Unsafe]` oldu")
   end
   made << Guess.new(name, with_line(text, line, row.sub(INTO_IO, "\\3 << \\1.to_s(\\2)")), "`to_s(taban, io)` açıldı") if BASED.match(message) && INTO_IO.match(row)
   # Tipi yazan adım tam yolu yazdı; tür bu modülün kendisinde, kısa adıyla.
@@ -305,9 +328,9 @@ pub def unfolded(text : String, files : Hash(String, String)) : String
     seen << line
     last = line.strip[8..-1].split("::")[-1]
     next if text.includes?("module #{last}\n")
-    # Boş işaret modülü: `module Mappable; end`.
-    if files.values.any? { |one| one.split("\n").includes?("module #{last}; end") }
-      text = text.split("\n").reject { |one| one == line }.join("\n")
+    # Boş işaret modülü trait oldu: `marked`.
+    if home = files.keys.find { |path| files[path].includes?("\npub trait #{last}\nend\n") }
+      text = marked(with_header(text, "import #{home}"), {last => spoken(home)})
       next
     end
     homes = files.keys.select { |path| files[path].split("\n").includes?("module #{last}") }

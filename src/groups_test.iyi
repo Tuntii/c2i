@@ -1,6 +1,6 @@
 module groups_test
 
-import groups::{grouped}
+import groups::{grouped, matched}
 
 test "a group inside a substitution block comes from the match" do
   assert_eq("x.gsub(/(a)/) { |m, groups| groups[1] + m }.gsub(/b/, \"$1\")", grouped("x.gsub(/(a)/) { |m| $1 + m }.gsub(/b/, \"$1\")"))
@@ -10,4 +10,11 @@ end
 
 test "a group outside a block stays for the report" do
   assert_eq("puts $1 if x =~ /(a)/", grouped("puts $1 if x =~ /(a)/"))
+end
+
+test "the last match is a variable of its def" do
+  given = "def a(line)\n  return unless ALL.any? &.match(line)\n  $~[\"m\"]?\nend"
+  assert_eq("def a(line)\n  last_match = nil\n  return unless ALL.any? { |one| !(last_match = one.match(line)).nil? }\n  last_match.not_nil[\"m\"]?\nend", matched(given))
+  assert_eq("def b(x)\n  last_match = nil\n  if (last_match = /a(.)/.match(x))\n    last_match.not_nil[1]\n  end\nend", matched("def b(x)\n  if x =~ /a(.)/\n    $~[1]\n  end\nend"))
+  assert_eq("def c(x)\n  x =~ /a/\nend", matched("def c(x)\n  x =~ /a/\nend"))
 end

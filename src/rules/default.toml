@@ -299,6 +299,20 @@ why = "iyi'nin String.build'i `IO` vermez, `IO` isteyen def'e geçirilemez"
 replace = "Compat::Crystal.text_of"
 
 [[rule]]
+id = "caller"
+kind = "auto"
+match = '(^|[ (,=])caller($|[ ),.\[])'
+why = "iyi çağrı yığınını vermez, liste boş gelir"
+replace = "$1Compat::Crystal.caller$2"
+
+[[rule]]
+id = "class-name"
+kind = "auto"
+match = '\.class\.name\b'
+why = "iyi'de sınıfın adını `to_s` verir"
+replace = ".class.to_s"
+
+[[rule]]
 id = "io-copy"
 kind = "auto"
 match = '\bIO\.copy\b'

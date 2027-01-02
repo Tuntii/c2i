@@ -14,6 +14,7 @@ import std/regex::{Regex}
 import std/format::{sprintf}
 import std/option_parser::{OptionParser}
 pub import std/slice
+pub import std/named_tuple
 import std/slice::{Slice, Bytes}
 
 pub trait Chained
@@ -81,6 +82,11 @@ pub trait Counting
 
   def ceil : Int32
     self
+  end
+
+  # Crystal'de blok almayan `times` gezici döner; burada sayıların dizisi.
+  def times : Array(Int32)
+    (0...self).to_a
   end
 
   def upto(last : Int32, & : Int32 -> _) : Nil
@@ -466,6 +472,15 @@ pub trait TupleChecks
     each { |one| return true if one == wanted }
     false
   end
+
+  # iyi'de `{1, 2} == {1_i64, 2_i64}` yanlıştır ve ezilemez; Crystal üyeleri karşılaştırır.
+  def same_members?(other : Tuple) : Bool
+    return false unless size == other.size
+    {% for index in 0...@type.size %}
+      return false unless self[{{ index }}] == other[{{ index }}]?
+    {% end %}
+    true
+  end
 end
 
 impl TupleChecks for Tuple
@@ -553,7 +568,7 @@ pub trait ArrayText
     return false unless size == other.size
     each_with_index do |one, index|
       wanted = other[index]
-      return false unless one == wanted || wanted == one
+      return false unless one == wanted || wanted == one || one.is_a?(Tuple) && wanted.is_a?(Tuple) && one.same_members?(wanted)
     end
     true
   end
@@ -695,8 +710,14 @@ pub class AtomicRef(T)
   end
 end
 
+# iyi çalışırken çağrı yığınını vermez. Crystal'de de iz bilgisi olmadan derlenen program
+# dosya ve satır bilmez; burada liste boştur.
+pub def caller : Array(String)
+  [] of String
+end
+
 # Crystal'in türü kendini bir `IO`'ya yazar, iyi'ninki metin döndürür.
-pub def text_of(size : Int32 = 64, capacity : Int32 = 64, & : IO -> _) : String
+pub def text_of(size : Int32 = 64, capacity : Int32 = 64, & : Memory -> _) : String
   io = Memory.new
   yield io
   io.to_s

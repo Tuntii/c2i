@@ -1,6 +1,6 @@
 module mend_test
 
-import mend::{yielding, answered, as_array, as_string, asking_all, asking_return, given_array, told_return, with_import, with_return}
+import mend::{yielding, answered, as_array, as_string, asking_all, asking_return, block_at, given_array, told_return, with_import, with_return}
 
 test "a char where a string is wanted" do
   assert_eq("a.includes?(\"\\n\")", as_string("a.includes?('\\n')", 1, 13))
@@ -50,4 +50,11 @@ test "a block overload hands the block what its twin returns" do
   text = "pub def open(a : Int32) : Base\nend\npub def open(a : Int32, &block)\nend"
   assert_eq("pub def open(a : Int32) : Base\nend\npub def open(a : Int32, & : Base -> R) : R forall R\nend", yielding(text, 3))
   assert_nil(yielding("pub def go(a : Int32, &block)\nend", 1))
+end
+
+test "the test block around a line" do
+  lines = ["def a", "end", "test \"x\" do", "  go do", "  end", "end", "b"]
+  assert_eq("2-5", (found = block_at(lines, 5)) ? "#{found[0]}-#{found[1]}" : "yok")
+  assert_nil(block_at(lines, 7))
+  assert_nil(block_at(lines, 1))
 end

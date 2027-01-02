@@ -1,7 +1,8 @@
 module spec_test
 
 import rules::{Rules, DEFAULT}
-import spec::{spec}
+import packages::{Names}
+import spec::{reborn, spec}
 
 def written(source : String, reset : Bool = false) : String
   rules = Rules.new
@@ -103,4 +104,15 @@ end
 
 test "expect_raises without parentheses" do
   assert_includes(written("describe A do\n  it \"b\" do\n    expect_raises Exception, \"no\" do\n      go\n    end\n  end\nend"), "raised(Exception, \"no\") do")
+end
+
+test "a class of the project opened again is a subclass in the test" do
+  names = Names.new
+  names.types["A::Lexer"] = "a/lexer::Lexer"
+  assert_eq("class Lexer < A::Lexer\n  def peek\n  end\nend\nx = Lexer.new", reborn("class A::Lexer\n  def peek\n  end\nend\nx = A::Lexer.new", [names]))
+  assert_eq("class B::Lexer\nend", reborn("class B::Lexer\nend", [names]))
+end
+
+test "`fail` inside a block is a raise" do
+  assert(written("x { fail(\"no\") }\ny.fail(1)").includes?("x { raise(\"no\") }\ny.fail(1)"))
 end

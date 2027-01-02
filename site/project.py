@@ -60,7 +60,7 @@ def written():
     for folder, inner, files in os.walk(OUT):
         inner[:] = [i for i in inner if i not in ("lib", "compat", ".paket", "spec", "olcum")]
         for f in files:
-            if f.endswith(".iyi") and not f.endswith("_test.iyi"):
+            if f.endswith(".iyi") and not f.endswith(("_test.iyi", "_run.iyi")):
                 yield os.path.relpath(f"{folder}/{f}", OUT)
 
 

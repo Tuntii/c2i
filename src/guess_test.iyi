@@ -104,3 +104,13 @@ test "a block whose type nothing says takes the def's" do
   longer = text.sub("    perform(args)\n", "    around do\n      perform(args)\n    end\n")
   assert_includes(guesses({"a" => longer}, "a", "can't infer block return type, try to cast", 2, 14)[0].text, "    end.as(ResultSet)\n")
 end
+
+test "the value of an `each` block is thrown away" do
+  given = "args.each_with_index do |arg, index|\n  keep(arg)\nend"
+  assert_eq("args.each_with_index do |arg, index|\n  keep(arg)\n  nil\nend", guesses({"a" => given}, "a", "type must be String, not (Int32 | String)", 1, 6)[0].text)
+  assert_eq(0, guesses({"a" => "args.map do |arg|\n  keep(arg)\nend"}, "a", "type must be String, not Int32", 1, 6).size)
+end
+
+test "a module that touches raw memory says so" do
+  assert_eq("@[Unsafe(\"Crystal'deki aslı da ham belleğe dokunuyor\")]\nmodule a", guesses({"a" => "module a"}, "a", "`x.to_unsafe` answers `Pointer(UInt8)`, and `a` is not marked unsafe", 1, 1)[0].text)
+end
