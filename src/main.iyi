@@ -39,7 +39,7 @@ HELP = <<-TEXT
         iyi modüllerini, KALAN.md, kalan.json ve AJAN.md yazar
         --iyi22: `migrate` bilen iyi 0.22 (varsayılan: iyi)
         --iyi:   çıkanı denetleyen iyi (varsayılan: iyi)
-        --tree:  Crystal'i ayrıştıran src/tree.cr (varsayılan: ./c2i-tree); yalnız `x` ile `x!` çakışınca gerekir
+        --tree:  Crystal'i ayrıştıran src/tree.cr (varsayılan: ./c2i-tree); `x` ile `x!` çakışınca ve biçimi bozuk dosyada gerekir
     crystaltoiyi spec KLASÖR|DOSYA --out KLASÖR [--in KLASÖR] [--rules DOSYA]
         `*_spec.cr` testlerini `*_test.iyi` olarak yazar
         --in: `convert`in çıktısı; türler oradan import edilir

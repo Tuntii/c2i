@@ -130,7 +130,6 @@ Run `./crystaltoiyi` for every option.
 Most projects still need some work by hand. Not converted:
 
 - `backtrace`, `caller` and `$~`, which iyi does not have
-- templates opened inside a macro, such as `ECR.embed` and Kemal's `render`
 - methods that replace a library method through `previous_def`
 - TLS, and the client side of WebSockets
 
