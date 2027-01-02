@@ -106,6 +106,8 @@ def measure(out, name):
             passed = left
         else:
             stuck = "no result: " + said.strip()[-120:].replace("\n", " ")
+    # Döngüyle üretilen testler kaynakta bir satırdır, koşunca çok: payda geçenden az olamaz.
+    total = max(total, total - left + passed + failed)
     write(f"{out}/olcum/{name}.log", "".join(dropped) + (f"TAKILDI: {stuck}\n" if stuck else "") + said)
     print(f"{name}: {total} test, {passed} geçti, {failed} kaldı" + (f", TAKILDI: {stuck}" if stuck else ""), flush=True)
     return total, passed, failed
