@@ -98,6 +98,11 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
   if message.starts_with?("can't use `yield` inside a proc literal or captured block") && (whole = handed(text, line))
     made << Guess.new(name, whole, "`yield`, bloğu adıyla çağırır oldu")
   end
+  # Blokta yeni atanan ad iyi'de daralmaz: `h[ad]` anahtarının tipini söyler.
+  if (wide = KEYED.match(message)) && wide[2].split(" | ").includes?(wide[1]) && column >= 1 && (key = NAMED.match(row[column - 1..-1]))
+    stop = column - 1 + key[0].size
+    made << Guess.new(name, with_line(text, line, "#{row[0...stop]}.as(#{wide[1]})#{row[stop..-1]}"), "anahtara tipi yazıldı")
+  end
   # Crystal'in `gsub` bloğu ne dönerse metne çevirir.
   if YIELDS.match(message) && column >= 1 && (found = ONELINE.match(mask(row)[column - 1..-1]))
     from = column - 1 + found.begin(2)
@@ -358,6 +363,8 @@ pub def unfolded(text : String, files : Hash(String, String)) : String
   text
 end
 
+KEYED   = Regex.new("^expected argument #1 to 'Hash\\(.*\\)#\\[\\][=?]?' to be ([A-Z][A-Za-z0-9_:]*), not \\(([^()]*)\\)")
+NAMED   = Regex.new("^[a-z_][A-Za-z0-9_]*")
 BLOCKED = Regex.new("^(\\s*)(?:pub |private )*def (?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)\\((.*?)(?:, )?&\\)\\s*$")
 GIVING  = Regex.new("^(\\s*)yield (.+?)\\s*$")
 CAST    = Regex.new("\\.as\\(([A-Z][A-Za-z0-9_:]*)\\)$")

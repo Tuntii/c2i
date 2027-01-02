@@ -126,3 +126,8 @@ test "a yield inside a captured block" do
   wanted = given.sub("f(&)", "f(&block : D::T, C -> _)").sub("yield t.as(D::T), c", "block.call(t.as(D::T), c)")
   assert_eq(wanted, guesses({"a" => given}, "a", "can't use `yield` inside a proc literal or captured block", 9, 7)[0].text)
 end
+
+test "a key that was just given its type" do
+  said = "expected argument #1 to 'Hash(String, Int32)#[]=' to be String, not (Int32 | String)"
+  assert_eq("  all[now.as(String)] = 1", guesses({"a" => "  all[now] = 1"}, "a", said, 1, 7)[0].text)
+end

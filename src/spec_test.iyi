@@ -135,3 +135,7 @@ test "an expectation that gives its value back" do
   assert_eq("  a = (b.c).not_nil", expectation("  a = b.c.should_not be_nil"))
   assert_eq("a = (b).as(Int32)", expectation("a = b.should be_a(Int32)"))
 end
+
+test "a pending test is compiled and not run" do
+  assert_includes(spec("a", "pending \"later\" do\n  b.should eq(1)\nend", Rules.new).text, "if false # pending\n  assert_eq(1, b)\nend")
+end

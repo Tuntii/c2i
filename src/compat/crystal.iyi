@@ -416,6 +416,10 @@ pub trait CrystalText
     gsub(search, replacement.to_s)
   end
 
+  def gsub(pattern : Regex, replacement : Char) : String
+    gsub(pattern) { |_| replacement.to_s }
+  end
+
   # `byte_slice`: o ad iyi'de özel ve sınırı denetlemez.
   def byte_part(from : Int32, count : Int32) : String
     from += bytesize if from < 0
@@ -973,6 +977,7 @@ end
 # Değer türü başka iki Hash da Crystal'de içeriğiyle karşılaştırılır.
 pub trait HashMore
   type Key
+  type Value
 
   def ==(other : Hash(Key, V2)) : Bool forall V2
     return false unless size == other.size
@@ -984,6 +989,14 @@ pub trait HashMore
     true
   end
 
+  def each_with_index(& : {Key, Value}, Int32 -> _) : Nil
+    at = 0
+    each do |key, value|
+      yield({key, value}, at)
+      at += 1
+    end
+  end
+
   # Anahtarı nil olabilen arama: nil hiçbir yerde yoktur.
   def []?(key : Nil) : Nil
     nil
@@ -992,6 +1005,7 @@ end
 
 impl HashMore for Hash(K, V) forall K, V
   type Key = K
+  type Value = V
 end
 
 pub trait PartSpans

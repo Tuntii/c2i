@@ -294,6 +294,34 @@ pub def typed_lazy(text : String) : String
   made.join("\n")
 end
 
+# iyi'nin regex'i emoji sınıfını tanımıyor: PCRE2'nin (Crystal 1.21) `\p{Emoji_Presentation}`ı, aralıklarıyla.
+EMOJI = ["\\x{231A}-\\x{231B}\\x{23E9}-\\x{23EC}\\x{23F0}\\x{23F3}\\x{25FD}-\\x{25FE}\\x{2614}-\\x{2615}\\x{2648}-\\x{2653}\\x{267F}",
+         "\\x{2693}\\x{26A1}\\x{26AA}-\\x{26AB}\\x{26BD}-\\x{26BE}\\x{26C4}-\\x{26C5}\\x{26CE}\\x{26D4}\\x{26EA}\\x{26F2}-\\x{26F3}",
+         "\\x{26F5}\\x{26FA}\\x{26FD}\\x{2705}\\x{270A}-\\x{270B}\\x{2728}\\x{274C}\\x{274E}\\x{2753}-\\x{2755}\\x{2757}",
+         "\\x{2795}-\\x{2797}\\x{27B0}\\x{27BF}\\x{2B1B}-\\x{2B1C}\\x{2B50}\\x{2B55}\\x{1F004}\\x{1F0CF}\\x{1F18E}",
+         "\\x{1F191}-\\x{1F19A}\\x{1F1E6}-\\x{1F1FF}\\x{1F201}\\x{1F21A}\\x{1F22F}\\x{1F232}-\\x{1F236}\\x{1F238}-\\x{1F23A}",
+         "\\x{1F250}-\\x{1F251}\\x{1F300}-\\x{1F320}\\x{1F32D}-\\x{1F335}\\x{1F337}-\\x{1F37C}\\x{1F37E}-\\x{1F393}",
+         "\\x{1F3A0}-\\x{1F3CA}\\x{1F3CF}-\\x{1F3D3}\\x{1F3E0}-\\x{1F3F0}\\x{1F3F4}\\x{1F3F8}-\\x{1F43E}\\x{1F440}",
+         "\\x{1F442}-\\x{1F4FC}\\x{1F4FF}-\\x{1F53D}\\x{1F54B}-\\x{1F54E}\\x{1F550}-\\x{1F567}\\x{1F57A}\\x{1F595}-\\x{1F596}",
+         "\\x{1F5A4}\\x{1F5FB}-\\x{1F64F}\\x{1F680}-\\x{1F6C5}\\x{1F6CC}\\x{1F6D0}-\\x{1F6D2}\\x{1F6D5}-\\x{1F6D7}",
+         "\\x{1F6DD}-\\x{1F6DF}\\x{1F6EB}-\\x{1F6EC}\\x{1F6F4}-\\x{1F6FC}\\x{1F7E0}-\\x{1F7EB}\\x{1F7F0}\\x{1F90C}-\\x{1F93A}",
+         "\\x{1F93C}-\\x{1F945}\\x{1F947}-\\x{1F9FF}\\x{1FA70}-\\x{1FA74}\\x{1FA78}-\\x{1FA7C}\\x{1FA80}-\\x{1FA86}",
+         "\\x{1FA90}-\\x{1FAAC}\\x{1FAB0}-\\x{1FABA}\\x{1FAC0}-\\x{1FAC5}\\x{1FAD0}-\\x{1FAD9}\\x{1FAE0}-\\x{1FAE7}",
+         "\\x{1FAF0}-\\x{1FAF6}"].join("")
+
+# `/a{0,1}+/`: iyi geri dönmeyen sayacı reddeder. Açgözlüsü aynı metinleri, ender olarak fazlasını da bulur.
+KEEPING = Regex.new("^([^#\"]*/[^/]*\\{[0-9]+(?:,[0-9]*)?\\})\\+([^/]*/.*)$")
+
+pub def giving_back(text : String) : String
+  return text unless text.includes?("}+")
+  text.split("\n").map do |line|
+    while found = KEEPING.match(line)
+      line = "#{found[1]}#{found[2]}"
+    end
+    line
+  end.join("\n")
+end
+
 TEMPLATE = Regex.new("(^|[^A-Za-z0-9_:])Eiy\\.embed\\b")
 
 # `x.is_a?(Nil) ? y : x`: bloğun içinden de yazılan `x`in tipi iyi'de daralmaz, bir ada alınır.
@@ -315,6 +343,8 @@ end
 
 # Bir modülün metni: çağrı adları, otomatik kurallar, türler ve import'ları.
 pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Names) : Tuple(String, Int32)
+  text = text.gsub("\\p{Emoji_Presentation}", EMOJI)
+  text = giving_back(text)
   text = typed_lazy(named(kept_nil(jsoned(listed(matched(grouped(text)))))))
   known = rules.types.dup
   packages.each do |package|

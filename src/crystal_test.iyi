@@ -311,3 +311,13 @@ test "what is logged in a block is asked in order" do
     logs.empty
   end
 end
+
+test "a hash walked with its index" do
+  rows = [] of String
+  {"a" => 1, "b" => 2}.each_with_index { |(key, value), at| rows << "#{at}#{key}#{value}" }
+  assert_eq(["0a1", "1b2"], rows)
+end
+
+test "a pattern replaced with a character" do
+  assert_eq("a.b.", "a1b2".gsub(/[0-9]/, '.'))
+end

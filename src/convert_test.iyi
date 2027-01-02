@@ -1,10 +1,11 @@
 module convert_test
 
+import std/regex::{Regex}
 import std/file::{File}
 import mask::{source?}
 import rules::{Rules, DEFAULT}
 import packages::{Names}
-import convert::{decided, jsoned, loosened, rewrite, unrolled, widened, kept_nil, named, typed_lazy}
+import convert::{decided, jsoned, loosened, rewrite, unrolled, widened, kept_nil, named, typed_lazy, giving_back}
 
 def converted(text : String, extra : String = "") : String
   rules = Rules.new
@@ -185,4 +186,16 @@ test "a lazy getter's collection becomes a typed def" do
   assert_includes(made, "  def a : Array(String -> String?)\n    @a ||= make_a\n  end")
   assert(made.ends_with?("private def make_a : Array(String -> String?)\n    [\n      b,\n    ] of String -> String?\n  end"))
   assert_eq("getter(a) {\n  b\n}", typed_lazy("getter(a) {\n  b\n}"))
+end
+
+test "the emoji class is written out" do
+  made = rewrite("module a\n\nX = /[a\\p{Emoji_Presentation}]/", Rules.new)[0]
+  inside = made.partition("/")[2].partition("/")[0]
+  assert(!Regex.new(inside).match("😀").nil?)
+  assert(Regex.new(inside).match("b1").nil?)
+end
+
+test "a possessive count gives back" do
+  assert_eq("A = /a{0,1}:{2}b+/", giving_back("A = /a{0,1}+:{2}+b+/"))
+  assert_eq("x = {1}+y", giving_back("x = {1}+y"))
 end

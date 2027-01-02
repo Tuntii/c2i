@@ -68,6 +68,7 @@ def grouping(rows : Array(String)) : Array(String)
   made
 end
 
+PENDING = Regex.new("^(\\s*)pending\\s.*\\bdo\\s*$")
 HELD = Regex.new("^(\\s+)raised\\(.*(?:\\bdo|\\})\\s*$")
 
 # Bloğun son sözü `raised(...)` ise yakalanan hata bloğun değeri olur, saran `attempt` onu fırlatılmış sanır.
@@ -219,6 +220,10 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << line
       body << "#{" " * (margin + 2)}before_each" if reset
       next
+    end
+    # `pending`: Crystal de gövdeyi koşmaz, yalnız derler.
+    if wait = PENDING.match(masked)
+      line = "#{wait[1]}if false # pending"
     end
     if same = equality(line)
       same.each { |one| body << one }
