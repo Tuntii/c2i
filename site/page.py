@@ -1,4 +1,4 @@
-"""Tur sonuçlarından durağan sayfa yazar: `sayfa.py SONUÇLAR SİTE`. Metinler İngilizce, sayfa herkese açık.
+"""Tur sonuçlarından durağan sayfa yazar: `page.py SONUÇLAR SİTE`. Metinler İngilizce, sayfa herkese açık.
 Sonuçtaki yazılar yabancı koddan gelir: her değer `e` ya da `n`den geçer."""
 import glob, html, json, os, shutil, sys
 

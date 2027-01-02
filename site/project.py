@@ -1,10 +1,10 @@
-"""Kabın içinde tek projeyi ölçer: `proje.py AD [KURAL]`. Her adımdan sonra o ana kadarki
+"""Kabın içinde tek projeyi ölçer: `project.py AD [KURAL]`. Her adımdan sonra o ana kadarki
 sonucu bir satır JSON yazar; süre dolarsa son satır geçerlidir. Ağ yoktur."""
 import glob, json, os, re, shutil, statistics, subprocess, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-sys.path.insert(0, "/arac/bench/kemal-test")
-import kos
+sys.path.insert(0, "/arac/test/kemal")
+import measure
 
 NAME, RULES = sys.argv[1], sys.argv[2:3]
 SRC, OUT, TESTS, TOOL = f"/w/{NAME}", "/w/cikti", "/w/testler", "/w/crystaltoiyi"
@@ -48,7 +48,7 @@ def convert():
     errors = [[k, (m[1] if m else texts[k][:300])[:300]] for k, m in first.items()]
     listed = [{"name": m, "error": texts.get(m, "")[:2500]} for m in sorted({*written(), *texts})]
     by_hand = [[r["file"], r["line"], r["id"], r["kind"], r["code"][:200]] for r in json.load(open(f"{OUT}/kalan.json", encoding="utf8")) if r["kind"] != "auto"]
-    code, text = (0, "") if NAME == "hiz" else run(TOOL, "spec", f"{SRC}/spec", "--out", TESTS, "--in", OUT, *rules)
+    code, text = (0, "") if NAME == "programs" else run(TOOL, "spec", f"{SRC}/spec", "--out", TESTS, "--in", OUT, *rules)
     if code:
         errors.append(["spec", text.strip()[-300:]])
     tell(status="converted", annotated=not more, modules=modules, compiled=ok, manual=manual, blockers=blockers, files_left=files, errors=errors, listed=listed, by_hand=by_hand[:400])
@@ -70,7 +70,7 @@ def smoke():
     names = sorted(n for n in written() if n not in bad)
     if not names:
         return tell(smoke=False, smoke_said="no module compiles")
-    kos.write(OUT + "/tur_duman.iyi", "module tur_duman\n\n" + "".join(f"import {n[:-4]}\n" for n in names) + '\nputs "ayakta"\n')
+    measure.write(OUT + "/tur_duman.iyi", "module tur_duman\n\n" + "".join(f"import {n[:-4]}\n" for n in names) + '\nputs "ayakta"\n')
     code, text = run("iyi", "build", "-o", "/w/duman", "tur_duman.iyi", cwd=OUT, timeout=120)
     if code == 0:
         code, text = run("/w/duman", timeout=10)
@@ -80,7 +80,7 @@ def smoke():
 
 
 def by_file(rows):
-    """Dosya dosya sonuç; derlenmeyen her testin nedeni `kos`un günlüğünden gelir."""
+    """Dosya dosya sonuç; derlenmeyen her testin nedeni `measure`un günlüğünden gelir."""
     made = []
     for name, total, passed, failed in rows:
         log = open(f"{OUT}/olcum/{name}.log", encoding="utf8").read()
@@ -97,13 +97,13 @@ def by_file(rows):
 def tests():
     if NAME == "kemal":
         since = time.time()
-        text = run(sys.executable, "/arac/bench/kemal-test/kos.py", SRC, OUT, TESTS, "duman", "canli", timeout=200)[1]
+        text = run(sys.executable, "/arac/test/kemal/measure.py", SRC, OUT, TESTS, "smoke", "live", timeout=200)[1]
         own = re.findall(r"^(\w+): (\d+) test, (\d+) geçti, (\d+) kaldı", text, flags=re.M)
         live = len(own) == 2 and all(r[1] == r[2] for r in own)
         step("smoke", since)
         tell(smoke=said["smoke"] and live, smoke_said=said["smoke_said"] or ("" if live else text.strip()[-1500:]))
         since = time.time()
-        text = run(sys.executable, "/arac/bench/kemal-test/kos.py", SRC, OUT, TESTS, timeout=1800)[1]
+        text = run(sys.executable, "/arac/test/kemal/measure.py", SRC, OUT, TESTS, timeout=1800)[1]
         rows = [(n, int(t), int(p), int(f)) for n, t, p, f in re.findall(r"^(\S+): (\d+) test, (\d+) geçti, (\d+) kaldı", text, flags=re.M)]
         whole = "TOPLAM" in text
     else:
@@ -118,7 +118,7 @@ def tests():
         real, sys.stdout = sys.stdout, sys.stderr
         try:
             with ThreadPoolExecutor(4) as pool:
-                rows = [(n, *r) for n, r in zip(names, pool.map(lambda n: kos.measure(OUT, n), names))]
+                rows = [(n, *r) for n, r in zip(names, pool.map(lambda n: measure.measure(OUT, n), names))]
         finally:
             sys.stdout = real
         whole = True
@@ -156,9 +156,9 @@ ROUTES = (("/", "Merhaba"), ("/users/7", "user 7"), ("/json", '{"name":"iyi","ok
 def bench(seconds=2, rounds=5):
     """Kemal ve çevrilmişi dönüşümlü. Asıl sayı istek başına işlemci süresidir (µs):
     istek/sn dolu makinede yanıltır, o yanıltmaz."""
-    app = open("/arac/bench/kemal-cr/app.cr").read()
-    kos.write(SRC + "/tur_app.cr", app.replace('require "kemal"', 'require "./src/kemal"'))
-    shutil.copy("/arac/tur/kemal-app.iyi", OUT + "/tur_app.iyi")
+    app = open("/arac/bench/http/kemal/app.cr").read()
+    measure.write(SRC + "/tur_app.cr", app.replace('require "kemal"', 'require "./src/kemal"'))
+    shutil.copy("/arac/site/kemal-app.iyi", OUT + "/tur_app.iyi")
     apps = {}
     for kind, source, where in (("crystal", "tur_app.cr", SRC), ("iyi", "tur_app.iyi", OUT)):
         apps[kind], problem = built(kind, source, f"/w/app-{kind}", where)
@@ -193,7 +193,7 @@ def bench(seconds=2, rounds=5):
 
 
 def programs(rounds=11):
-    """`tur/hiz`: Crystal'de yazılı küçük programlar, araçla çevrilmiş hâlleriyle dönüşümlü;
+    """`bench/programs`: Crystal'de yazılı küçük programlar, araçla çevrilmiş hâlleriyle dönüşümlü;
     ikisi gerçek bir shard'ı (radix, toml) kullanır, o da araçla çevrilir.
     Çıktısı farklı olanın süresi yazılmaz. Süre çekirdeğin sayımıdır (`wait4`)."""
     made = []
@@ -243,14 +243,14 @@ def programs(rounds=11):
 
 
 def main():
-    shutil.copytree("/arac/tur/hiz" if NAME == "hiz" else f"/src/{NAME}", SRC, symlinks=True)
-    for shard in ("radix", "toml") if NAME == "hiz" else ():
+    shutil.copytree("/arac/bench/programs" if NAME == "programs" else f"/src/{NAME}", SRC, symlinks=True)
+    for shard in ("radix", "toml") if NAME == "programs" else ():
         shutil.copytree(f"/src/{shard}", f"{SRC}/lib/{shard}", symlinks=True)
-    shutil.copytree("/arac", "/w/arac", ignore=shutil.ignore_patterns(".git", "bench", "ornek"))
+    shutil.copytree("/arac", "/w/arac", ignore=shutil.ignore_patterns(".git", "bench", "examples", "test"))
     since = time.time()
     with ThreadPoolExecutor(2) as pool:
-        tree = pool.submit(run, "crystal", "build", "-o", TREE, "tree/tree.cr", cwd="/w/arac")
-        code, text = run("iyi", "build", "-o", TOOL, "main.iyi", cwd="/w/arac")
+        tree = pool.submit(run, "crystal", "build", "-o", TREE, "src/tree.cr", cwd="/w/arac")
+        code, text = run("iyi", "build", "-o", TOOL, "src/main.iyi", cwd="/w/arac")
     code, text = (code, text) if code else tree.result()
     step("tool", since)
     if code:
@@ -258,7 +258,7 @@ def main():
     since = time.time()
     ok = convert()
     step("convert", since)
-    if ok and NAME == "hiz":
+    if ok and NAME == "programs":
         programs()
     elif ok:
         smoke()

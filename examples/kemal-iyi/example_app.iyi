@@ -1,4 +1,4 @@
-module ornek_app
+module example_app
 
 import kemal::*
 

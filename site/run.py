@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Tur: aracın son halini alır, listedeki her projeyi ağa kapalı ayrı bir kapta çevirip ölçer,
-sayfayı yazar. Sunucuda zamanlayıcı koşar. Elle: `tur.py [AD ...]`; ad verilirse sayfa değişmez.
+sayfayı yazar. Sunucuda zamanlayıcı koşar. Elle: `run.py [AD ...]`; ad verilirse sayfa değişmez.
 
 Kapta koşan kod başkasınındır: çıktısı güvenilmez sayılır, sınırlanır ve sayfada kaçışlanır."""
 import datetime, fcntl, json, os, re, subprocess, sys, threading
 
-import sayfa
+import page
 
 HOME = os.environ.get("TUR_HOME", "/opt/iyi-tur")
 IMAGE = "iyi-tur:0.22.0"
@@ -20,18 +20,18 @@ def git(*args):
 
 def fresh_tool():
     """main'de tur varsa ona geçer; ağ yoksa eldekiyle ölçer."""
-    if git("fetch", "-q", "origin", "main").returncode == 0 and git("cat-file", "-e", "origin/main:tur/proje.py").returncode == 0:
+    if git("fetch", "-q", "origin", "main").returncode == 0 and git("cat-file", "-e", "origin/main:site/project.py").returncode == 0:
         git("checkout", "-q", "--detach", "origin/main")
     public = git("merge-base", "--is-ancestor", "HEAD", "origin/main").returncode == 0
     return git("rev-parse", "HEAD").stdout.strip(), public
 
 
 def projects():
-    for line in open(HOME + "/arac/tur/projeler.txt", encoding="utf8"):
+    for line in open(HOME + "/arac/site/projects.txt", encoding="utf8"):
         if line.strip() and not line.startswith("#"):
             name, repo, tag, sha, *rules = line.split()
             if not (re.fullmatch(r"[a-z][a-z0-9_-]*", name) and re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and re.fullmatch(r"[0-9a-f]{40}", sha)):
-                raise SystemExit(f"projeler.txt: {line}")
+                raise SystemExit(f"projects.txt: {line}")
             yield name, repo, tag, sha, rules
 
 
@@ -58,7 +58,7 @@ def boxed(name, rules, seconds):
     # Yarıda kesilen turdan kalan kap adı tutar; kilit bizde, başkasının olamaz.
     subprocess.run(["docker", "rm", "-f", box], capture_output=True)
     p = subprocess.Popen(["docker", "run", *LIMITS, "--name", box, "--network", "none", "-v", f"{HOME}/kaynak:/src:ro", "-v", f"{HOME}/arac:/arac:ro",
-                          IMAGE, "python3", "/arac/tur/proje.py", name, *rules], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                          IMAGE, "python3", "/arac/site/project.py", name, *rules], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     timer = threading.Timer(seconds, lambda: subprocess.run(["docker", "kill", box], capture_output=True))
     timer.start()
     text = p.stdout.read(CAP).decode("utf8", "replace")
@@ -92,10 +92,10 @@ def main():
         made = {"at": started.strftime("%Y-%m-%dT%H:%MZ"), "tool": tool, "public": public, "iyi": "0.22.0", "crystal": "1.21.0", "seconds": took, "machine": machine(), "speed": speed, "projects": rows}
         with open(path, "w", encoding="utf8") as f:
             json.dump(made, f, ensure_ascii=False, indent=1)
-        sayfa.publish(HOME + "/sonuc", HOME + "/site")
+        page.publish(HOME + "/sonuc", HOME + "/site")
 
-    if not only or "hiz" in only:
-        speed = boxed("hiz", [], 900)
+    if not only or "programs" in only:
+        speed = boxed("programs", [], 900)
         print([(r["name"], r["said"], *(r[k].get("cpu_s", {}).get("median") for k in ("crystal", "iyi") if r.get(k))) for r in speed.get("programs", [])], speed["errors"], flush=True)
     for project in projects():
         if only and project[0] not in only:

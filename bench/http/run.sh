@@ -1,5 +1,5 @@
 #!/bin/bash
-# Dört uygulamayı dönüşümlü ölçer: bash kos.sh [SANİYE] [TUR]
+# Dört uygulamayı dönüşümlü ölçer: bash run.sh [SANİYE] [TUR]
 # İstek/sn dolu bir makinede yanıltır; karşılaştırılacak sayı µs/istek:
 # sunucunun kendi harcadığı işlemci süresi.
 cd "$(dirname "$0")"; s=${1:-3}; tur=${2:-3}

@@ -22,7 +22,7 @@ end
 Kemal.run 3000
 ```
 
-`iyi run ornek_app.iyi` dener. Testler: `iyi test`.
+`iyi run example_app.iyi` dener. Testler: `iyi test`.
 
 ## Kemal'den farkı
 
