@@ -12,7 +12,7 @@ TYPED   = Regex.new("^def [a-z_][A-Za-z0-9_]*[?!]?(?:\\(.*\\))? : \\S")
 FIXED   = Regex.new("^[A-Z][A-Za-z0-9_]*\\s*=[^=]")
 ORDER   = Regex.new("^(\\s*def\\s+<=>\\(other(?:\\s*:\\s*[^)]+)?\\))\\s*$")
 LEVEL   = Regex.new("^(\\s*)def\\s+[a-z_{]")
-RESULT  = Regex.new("(\\)|def\\s+\\S+)\\s*:\\s*[A-Z(]")
+RESULT  = Regex.new("(\\)|def\\s+\\S+)\\s*:\\s*(?:::)?[A-Z(]")
 GUESSES = {
   Regex.new("([(\\s][a-z_][a-z0-9_]*) = (Program\\.args|ARGV)\\b") => "\\1 : Array(String) = \\2",
   Regex.new("([(\\s][a-z_][a-z0-9_]*) = (true|false)\\b")          => "\\1 : Bool = \\2",

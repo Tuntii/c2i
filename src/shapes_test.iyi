@@ -88,3 +88,8 @@ test "a def only typeof calls samples every element" do
   assert_includes(sampled(text), "  return c.to_a[0]\n")
   assert_eq(text + "\nsample(1)", sampled(text + "\nsample(1)"))
 end
+
+test "a return type written from the root is a return type" do
+  made = shapes("{% for m in X %}\n  def {{ m.id }}(a : Int32) : ::String\n  end\n{% end %}", "1")
+  assert_includes(made, "(a : Int32) : ::String\n")
+end
