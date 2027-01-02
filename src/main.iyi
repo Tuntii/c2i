@@ -432,6 +432,21 @@ def mended_test(iyi : String, given : String, name : String, text : String, targ
   made
 end
 
+# Testlerin okuduğu dosyalar projedeki yollarıyla gelir; onarım da testi onlarla derler.
+def carry_files(from : String, into : String, given : String) : Nil
+  root = from.gsub("\\", "/")
+  Dir.glob("#{root}/**/*").each do |path|
+    next if path.ends_with?(".cr") || !File.file?(path)
+    short = path.gsub("\\", "/")[root.size + 1..-1]
+    [into, given].uniq.each do |folder|
+      target = File.join(folder, File.basename(root), short)
+      next if File.exists?(target)
+      Dir.mkdir_p(File.dirname(target))
+      File.write(target, File.read(path))
+    end
+  end
+end
+
 def carry_specs(from : String, into : String, rules : Rules, given : String?, iyi : String) : Nil
   folder = File.directory?(from)
   paths = folder ? Dir.glob("#{from.gsub("\\", "/")}/**/*_spec.cr").sorted : [from]
@@ -453,6 +468,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?, iy
     modules[path] = text if text.is_a?(String)
   end
   Dir.mkdir_p(into)
+  carry_files(from.chomp("/"), into, given) if folder && given
   lessons = {} of String => String
   # Ad çakışırsa klasörü öne yazılır: `middleware/filters_spec.cr`.
   root = folder ? from : File.dirname(from)
