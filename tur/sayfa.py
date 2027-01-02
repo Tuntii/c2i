@@ -114,7 +114,7 @@ def project(p):
             f'{n(p, "passed")} / {n(p, "tests")}' if ran else "not finished", share(n(p, "passed"), n(p, "tests")) if ran else "–"]
 
 
-PROGRAM = {"calls": "method calls", "arrays": "array reads and writes", "floats": "floating point", "words": "strings and a hash", "objects": "allocation"}
+PROGRAM = {"calls": "method calls", "arrays": "array reads and writes", "floats": "floating point", "words": "strings and a hash", "objects": "allocation", "routes": "the radix shard, converted: route lookups", "settings": "the toml shard, converted: parsing, most of it raising and rescuing errors"}
 
 
 def program_table(tour):

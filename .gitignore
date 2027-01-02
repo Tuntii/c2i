@@ -1,6 +1,7 @@
 .build/
 *.exe
 /c2i
+/c2i-tree
 lib/
 .claude/
 __pycache__/

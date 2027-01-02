@@ -26,14 +26,16 @@ test "a project's own sort! keeps the name the rules give it" do
 end
 
 test "close! that calls an inherited close stays apart from it" do
-  source = "class T\n  def commit\n    close!\n  end\n\n  private def close!\n    raise E.new(\"close!\") if closed?\n    close\n  end\nend"
-  other = "class D\n  def close\n  end\nend"
-  sources = {"db/t.cr" => source, "db/d.cr" => other}
-  assert_eq(["close"], clashing(sources.values))
-  text = "module db\n# ── db\\d.cr ──\nclass D\n  def close\n  end\nend\n# ── db\\t.cr ──\nclass T\n  def commit\n    close\n  end\n\n  private def close\n    raise E.new(\"close!\") if closed?\n    close\n  end\nend"
-  made = told_apart(text, "db.cr", sources, ["close"])
-  assert_includes(made.text, "class D\n  def close\n")
-  assert_includes(made.text, "  def commit\n    close_bang\n  end\n\n  private def close_bang\n    raise E.new(\"close!\") if closed?\n    close\n")
-  assert_eq(["db/t.cr: close!"], told_apart(text + "\nclose", "db.cr", sources, ["close"]).unclear)
-  assert_eq("t.close_bang", unbanged("t.close!", sources.values))
+  source = "class T\n  def commit\n    \"ğ\"; close!; @a.close!\n  end\n\n  private def close!\n    raise E.new(\"close!\") if closed?\n    close\n  end\nend"
+  files = {"src/t.cr" => source, "src/d.cr" => "class D\n  def close\n  end\nend"}
+  assert_eq(["close"], clashing(files.values))
+  tree = "{\"src/t.cr\":[[\"close!\",3,11],[\"close!\",3,22],[\"close!\",6,15]]}"
+  made = told_apart(tree, files, ["close"])
+  assert(made.is_a?(Hash(String, String)))
+  if made.is_a?(Hash(String, String))
+    assert_eq("class T\n  def commit\n    \"ğ\"; close_bang; @a.close_bang\n  end\n\n  private def close_bang\n    raise E.new(\"close!\") if closed?\n    close\n  end\nend", made["src/t.cr"])
+    assert_eq(1, made.size)
+  end
+  assert_eq("src/t.cr:8: ağacın gösterdiği yerde `close!` yok", told_apart("{\"src/t.cr\":[[\"close!\",8,5]]}", files, ["close"]))
+  assert_eq("t.close_bang", unbanged("t.close!", files.values))
 end
