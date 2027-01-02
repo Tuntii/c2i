@@ -1,4 +1,6 @@
 """python site/page_test.py: yabancı koddan gelen yazı sayfada HTML olamaz, bozuk değer sayfayı düşürmez."""
+import xml.etree.ElementTree as ET
+
 import page
 
 bad = "<script>x</script>"
@@ -16,4 +18,8 @@ old = {**tour, "speed": bad, "projects": [{**tour["projects"][0], "listed": bad,
 made = [page.index([old, tour]), page.speed([old, tour]), page.speed([old]), *(page.detail(p, [old, tour]) for p in old["projects"] + tour["projects"])]
 assert all("<script" not in m for m in made) and all("&lt;script&gt;" in m for m in made[1:2] + made[3:])
 assert "50%" in made[0] and "1.20×" in made[0] and "1.50×" in made[0] and "did not convert" in made[0]
+assert all(m.count('rel="canonical"') == 1 for m in made) and f'href="{page.SITE}kemal/"' in made[-1]
+urls = ET.fromstring(page.sitemap(tour).encode())
+assert [u[0].text for u in urls] == [page.SITE + x for x in ("", "speed/", "a/", "kemal/")] and urls[0][1].text == tour["at"]
+assert "1 of 2 modules compile" in page.llms(tour) and "does not convert to iyi yet" in page.llms(tour)
 print("geçti")
