@@ -15,7 +15,7 @@ import clash::{parted, unshadowed}
 import ecr::{with_templates}
 import bangs::{unbanged, bangs, with_bangs, clashing, told_apart}
 import guess::{unfolded}
-import mend::{mend_test, with_import}
+import mend::{mend_test, with_import, mend_program}
 import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusal}
 import extend::{absorbed, extended, fleshed?, homes?, marked, marks, mixins, reachable, reaches?, rewrapped, stubs, taken_in, unwrapped, without}
 import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names, spaces}
@@ -401,14 +401,16 @@ end
 RAN = Regex.new("\\brun\\(\"(\\./[^\"]+)\"")
 
 # Makronun derlerken koştuğu program: `run("./support/gen")`. O da çevrilir ve testin yanına konur.
-def with_programs(text : String, root : String, into : String, given : String, rules : Rules, known : Array(Names)) : String
+def with_programs(iyi : String, text : String, root : String, into : String, given : String, rules : Rules, known : Array(Names)) : String
   text.scan(RAN).map { |found| found[1] }.uniq.each do |asked|
     paths = Dir.glob("#{root.gsub("\\", "/")}/**/#{File.basename(asked)}.cr")
     source = paths.size == 1 ? source?(paths[0]) : nil
     next unless source.is_a?(String)
     name = "#{File.basename(asked)}_run"
     made = with_import(spec(name, source, rules, false, known).text, "compat/crystal")
-    [into, given].uniq.each { |folder| save File.join(folder, "#{name}.iyi"), made }
+    save File.join(given, "#{name}.iyi"), made
+    mend_program(iyi, given, "#{name}.iyi")
+    save File.join(into, "#{name}.iyi"), source?(File.join(given, "#{name}.iyi")) || made
     text = text.gsub("run(\"#{asked}\"", "run(\"./#{name}\"")
   end
   text
@@ -472,7 +474,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?, iy
     text = with_import(text, "std/time", "Time") if TIMED === mask(text)
     text = unfolded(text, modules)
     text = "@[Unsafe(\"test `uninitialized` ile bir ad ayırıyor, okumadan önce yazıyor\")]\n#{text}" if mask(text).includes?("= uninitialized ")
-    text = with_programs(text, root, into, given, rules, known) if given
+    text = with_programs(iyi, text, root, into, given, rules, known) if given
     save target, text
     text = mended_test(iyi, given, "#{name}.iyi", text, target, lessons, reset) if given
     puts "#{name}.iyi: #{made.tests} test, elle: #{made.left.size}#{made.left.empty? ? "" : " (satır #{made.left.join(", ")})"}"

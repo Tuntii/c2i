@@ -15,6 +15,7 @@ SPACE  = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(class|struct|
 NAMED  = Regex.new("^(?:\\s*pub\\s+|private\\s+)?(?:abstract\\s+)?(?:class|struct|enum|alias|record|trait|annotation)\\s+([A-Z][A-Za-z0-9_]*)")
 FIXED  = Regex.new("^(\\s*)(?:pub\\s+)?([A-Z][A-Z0-9_]*)\\s*=")
 ACTION = Regex.new("^\\s*pub\\s+(?:def|macro)\\s+(?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)")
+HIDDEN = Regex.new("^(?:def|macro)\\s+([a-z_][A-Za-z0-9_]*[?!]?)")
 HEAD   = Regex.new("^module\\s+(\\S+)")
 
 pub class Names
@@ -88,8 +89,8 @@ pub def names(source : String, written : String) : Names
   types = {} of String => Array(String)
   calls = {} of String => String
   iyi_files(written).each do |path|
-    # Çıktının yanına konmuş testler projenin adları değildir.
-    next if path.ends_with?("_test.iyi")
+    # Çıktının yanına konmuş testler ve çalıştırdıkları programlar projenin adları değildir.
+    next if path.ends_with?("_test.iyi") || path.ends_with?("_run.iyi")
     text = source?(path)
     next unless text.is_a?(String)
     lines = mask(text).split("\n")
@@ -109,6 +110,9 @@ pub def names(source : String, written : String) : Names
         types[key] = list
       elsif action = ACTION.match(line)
         calls[action[1]] = name
+      elsif action = HIDDEN.match(line)
+        # Dışa kapalı kalmış işlevin adı da çözülür: derleyici kapalı der, onarım açar.
+        calls[action[1]] = name unless calls.has_key?(action[1])
       end
     end
   end

@@ -30,6 +30,12 @@ pub def mend(iyi : String, into : String, name : String, edits : Array(String)) 
 end
 
 # Onarılabilen her şey onarılır; takıldığı yerde derleyicinin sözü döner.
+# Testin çalıştırdığı program da modüller gibi onarılır.
+pub def mend_program(iyi : String, into : String, name : String) : Nil
+  stuck(iyi, into, name, [] of String, 0)
+  unask(into, name)
+end
+
 def stuck(iyi : String, into : String, name : String, edits : Array(String), deep : Int32) : String?
   said = ""
   60.times do
