@@ -6,6 +6,7 @@ module compat/crystal
 import std/traits
 import std/text
 import std/path::{Path}
+import std/base64::{Base64}
 import std/io::{Memory}
 import std/tuple
 import std/time::{Time, Span}
@@ -708,6 +709,11 @@ pub class AtomicRef(T)
     @value = value
     old
   end
+end
+
+# Crystal'in `Base64.decode`u bayt verir, iyi'ninki metin.
+pub def base64_bytes(text : String) : Bytes
+  Base64.decode(text).to_slice
 end
 
 # iyi çalışırken çağrı yığınını vermez. Crystal'de de iz bilgisi olmadan derlenen program

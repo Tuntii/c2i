@@ -295,3 +295,7 @@ end
 test "`times` without a block is a list" do
   assert_eq("  ", 2.times.map { " " }.join(""))
 end
+
+test "base64 gives bytes" do
+  assert_eq("a\u0001".to_slice, Compat::Crystal.base64_bytes("YQE="))
+end

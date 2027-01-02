@@ -125,3 +125,8 @@ test "a def that yields inside a block now held as a value holds its own" do
   assert_includes(made, "  def go(&block : Transaction -> R) forall R\n    using do |cnn|\n      cnn.tx do |t|\n        block.call(t)\n")
   assert_includes(made, "  def each(&)\n    all.each do |t|\n      yield t")
 end
+
+test "`ensure` of a class method inside a macro" do
+  given = "macro go\n  def self.all(%rs : Rows)\n    %rs.size\n  ensure\n    %rs.close\n  end\nend"
+  assert_eq("macro go\n  def self.all(%rs : Rows)\n    defer %rs.close\n    %rs.size\n  end\nend", exceptions(given).text)
+end

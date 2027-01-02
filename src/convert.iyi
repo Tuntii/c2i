@@ -228,6 +228,34 @@ pub def braces(text : String) : String
   text
 end
 
+WRITTEN = Regex.new("([}\\])])\\.to_json(\\s*$|\\s*[),\\n])")
+OPENERS = {'}' => '{', ']' => '[', ')' => '('}
+
+# `{ad: x}.to_json` -> `json_text({ad: x})`: iyi adlandırılmış demeti JSON'a yazmaz.
+# Yalnız yazılı değer; `f(x).to_json`da nesnenin kendi `to_json`ı olabilir.
+pub def jsoned(text : String) : String
+  at = 0
+  while found = WRITTEN.match(code = mask(text), at)
+    stop = found.begin
+    at = found.end
+    break if at > code.size
+    from = stop
+    depth = 0
+    while from >= 0
+      depth += 1 if "}])".includes?(code[from].to_s)
+      depth -= 1 if "{[(".includes?(code[from].to_s)
+      break if depth == 0
+      from -= 1
+    end
+    before = from > 0 ? code[from - 1] : ' '
+    next if from < 0 || code[from] != OPENERS[code[stop]] || !" (,\n".includes?(before.to_s) || code[0...from].rstrip.ends_with?(")")
+    text = "#{text[0...from]}json_text(#{text[from..stop]})#{text[stop + 9..-1]}"
+    at = stop
+    break if at >= text.bytesize
+  end
+  text
+end
+
 LISTED = Regex.new("(^|[^A-Za-z0-9_:.])((?:U?Int|Float)(?:8|16|32|64|128))\\[([^\\[\\]]*,[^\\[\\]]*)\\]")
 
 # `UInt8[1, 2]` -> `([1, 2] of UInt8)`; `UInt8[16]` tiptir, kalır.
@@ -238,7 +266,7 @@ end
 
 # Bir modülün metni: çağrı adları, otomatik kurallar, türler ve import'ları.
 pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Names) : Tuple(String, Int32)
-  text = listed(matched(grouped(text)))
+  text = jsoned(listed(matched(grouped(text))))
   known = rules.types.dup
   packages.each do |package|
     next if package.modules.any? { |name| text.includes?("module #{name}\n") }

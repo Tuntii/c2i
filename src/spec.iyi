@@ -40,6 +40,34 @@ end
 
 KIND = Regex.new("^(?:class|struct) [A-Z]")
 
+SPAWNED = Regex.new("(^|[^A-Za-z0-9_.])spawn(?:\\([^()]*\\))?( do\\b| \\{)")
+OPENING = Regex.new("^( *)test .* do\\s*$")
+
+# `spawn` iyi'de bir `group`un görevidir; testin gövdesi o grup olur ve görevler bitmeden kapanmaz.
+def grouping(rows : Array(String)) : Array(String)
+  lines = rows.join("\n").split("\n")
+  code = mask(lines.join("\n")).split("\n")
+  made = [] of String
+  at = 0
+  while at < lines.size
+    found = OPENING.match(code[at])
+    stop = at + 1
+    while found && stop < lines.size && code[stop].rstrip != "#{found[1]}end"
+      stop += 1
+    end
+    unless found && stop < lines.size && code[at...stop].any? { |line| SPAWNED === line }
+      made << lines[at]
+      at += 1
+      next
+    end
+    made << lines[at] << "#{found[1]}  group do |tasks|"
+    lines[at + 1...stop].each { |line| made << (line.empty? ? line : "  #{line.gsub(SPAWNED, "\\1tasks.spawn\\2")}") }
+    made << "#{found[1]}  end" << lines[stop]
+    at = stop + 1
+  end
+  made
+end
+
 REOPENED = Regex.new("^class ((?:[A-Z][A-Za-z0-9_]*::)+([A-Z][A-Za-z0-9_]*))\\s*$")
 
 # Test projenin sınıfını yeniden açıyor: `class TOML::Lexer`. iyi'de tür başka dosyada
@@ -144,7 +172,7 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
     line = line.sub(FAILED, "\\1\\2raise\\3") unless source.includes?("def fail")
     body << (expectation(line) || line)
   end
-  joined = shown(body).join("\n")
+  joined = shown(grouping(body)).join("\n")
   joined = exceptions(joined).text if rules.throws?
   written, _ = rewrite(joined, rules, packages)
   ["attempt", "throw"].each do |name|

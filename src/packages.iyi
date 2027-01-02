@@ -12,7 +12,7 @@ import mask::{mask, source?}
 import rules::{Rules}
 
 SPACE  = Regex.new("^\\s*(?:pub\\s+|private\\s+)?(?:abstract\\s+)?(class|struct|module|enum|alias|record|annotation)\\s+([A-Z][A-Za-z0-9_:]*)")
-NAMED  = Regex.new("^(?:\\s*pub\\s+|private\\s+)?(?:abstract\\s+)?(?:class|struct|enum|alias|record|trait)\\s+([A-Z][A-Za-z0-9_]*)")
+NAMED  = Regex.new("^(?:\\s*pub\\s+|private\\s+)?(?:abstract\\s+)?(?:class|struct|enum|alias|record|trait|annotation)\\s+([A-Z][A-Za-z0-9_]*)")
 FIXED  = Regex.new("^(\\s*)(?:pub\\s+)?([A-Z][A-Z0-9_]*)\\s*=")
 ACTION = Regex.new("^\\s*pub\\s+(?:def|macro)\\s+(?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)")
 HEAD   = Regex.new("^module\\s+(\\S+)")

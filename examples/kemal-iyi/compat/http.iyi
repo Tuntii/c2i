@@ -812,6 +812,10 @@ pub class FileType
     name.includes?(".") ? MIME.from_extension?(name) : nil
   end
 
+  def self.from_filename(name : String) : String
+    from_filename?(name) || raise "Missing MIME type for #{name.inspect}"
+  end
+
   def self.from_filename(name : String, default : String) : String
     from_filename?(name) || default
   end

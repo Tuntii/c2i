@@ -114,3 +114,8 @@ end
 test "a module that touches raw memory says so" do
   assert_eq("@[Unsafe(\"Crystal'deki aslı da ham belleğe dokunuyor\")]\nmodule a", guesses({"a" => "module a"}, "a", "`x.to_unsafe` answers `Pointer(UInt8)`, and `a` is not marked unsafe", 1, 1)[0].text)
 end
+
+test "a marker and a module inside the written body" do
+  files = {"db" => "module db\n\npub trait Mark\nend\n\nmodule Ser\n  def a\n  end\n\n  module Loose\n    def b\n    end\n  end\nend"}
+  assert_eq("module t\n\nimport db\nclass M\n  impl Db::Mark for self\n  end\n  def a\n  end\n\n  module Loose\n    def b\n    end\n  end\n  def b\n  end\nend", unfolded("module t\nclass M\n  include DB::Mark\n  include DB::Ser\n  include DB::Ser::Loose\nend", files))
+end

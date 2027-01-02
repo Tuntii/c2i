@@ -299,6 +299,20 @@ why = "iyi'nin String.build'i `IO` vermez, `IO` isteyen def'e geçirilemez"
 replace = "Compat::Crystal.text_of"
 
 [[rule]]
+id = "base64-decode"
+kind = "auto"
+match = '\bBase64\.decode\('
+why = "iyi'ninki bayt değil metin döndürür"
+replace = "Compat::Crystal.base64_bytes("
+
+[[rule]]
+id = "base64-decode-string"
+kind = "auto"
+match = '\bBase64\.decode_string\('
+why = "iyi'nin `decode`u zaten metindir"
+replace = "Base64.decode("
+
+[[rule]]
 id = "caller"
 kind = "auto"
 match = '(^|[ (,=])caller($|[ ),.\[])'

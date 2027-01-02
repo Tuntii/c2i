@@ -4,7 +4,7 @@ import std/file::{File}
 import mask::{source?}
 import rules::{Rules, DEFAULT}
 import packages::{Names}
-import convert::{decided, loosened, rewrite, unrolled, widened}
+import convert::{decided, jsoned, loosened, rewrite, unrolled, widened}
 
 def converted(text : String, extra : String = "") : String
   rules = Rules.new
@@ -162,4 +162,8 @@ end
 
 test "a list of numbers of one type" do
   assert(converted("x = UInt8[0x53, 1]\ny : UInt8[16]").includes?("x = ([0x53, 1] of UInt8)\ny : UInt8[16]"))
+end
+
+test "a written value turned to JSON" do
+  assert_eq("x = json_text({a: \"}\", b: [1]})\nf(json_text([{a: 1}]))\ng(2).to_json", jsoned("x = {a: \"}\", b: [1]}.to_json\nf([{a: 1}].to_json)\ng(2).to_json"))
 end

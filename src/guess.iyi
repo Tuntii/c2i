@@ -202,7 +202,7 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
   if found = UNKNOWN.match(message)
     full = found[1]
     last = full.split("::")[-1]
-    if row.strip.starts_with?("include ")
+    if row.strip.starts_with?("include ") && !(LIBRARY === row)
       files.each do |other, source|
         body = mixed(other, source, last, other == name)
         next unless body
@@ -236,7 +236,7 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
 end
 
 def declares?(source : String, name : String) : Bool
-  Regex.new("(^|\\n)pub (?:(?:abstract )?(?:class|struct|enum|alias|trait|record) #{name}\\b|#{name}\\s*=)") === source
+  Regex.new("(^|\\n)pub (?:(?:abstract )?(?:class|struct|enum|alias|trait|record|annotation) #{name}\\b|#{name}\\s*=)") === source
 end
 
 # *from*daki tek satırlık sabiti *into*nun ilk satırlarına taşır. Başka sabite dayanan taşınmaz.
@@ -284,6 +284,8 @@ def with_header(text : String, row : String) : String
   (lines[0..head] + ["", row] + lines[head + 1..-1]).join("\n")
 end
 
+# Kütüphanenin karışımı: `include JSON::Serializable` projenin `Serializable`ı değildir.
+LIBRARY  = Regex.new("^\\s*include (?:JSON|YAML|XML|HTTP|IO|Log)::")
 INCLUDED = Regex.new("^\\s*include [A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*$")
 ASKED = Regex.new(" : NoReturn # c2i$")
 
@@ -324,10 +326,14 @@ end
 pub def unfolded(text : String, files : Hash(String, String)) : String
   # Açılan gövde de başka karışım isteyebilir.
   seen = [] of String
-  while line = text.split("\n").find { |one| INCLUDED === one && !seen.includes?(one) }
+  while line = text.split("\n").find { |one| INCLUDED === one && !(LIBRARY === one) && !seen.includes?(one) }
     seen << line
     last = line.strip[8..-1].split("::")[-1]
-    next if text.includes?("module #{last}\n")
+    if text.includes?("module #{last}\n")
+      # `include DB::Serializable::NonStrict`: az önce açılan gövdenin içinden çıktı.
+      text = with_inner(text, line, last) if line.includes?("::")
+      next
+    end
     # Boş işaret modülü trait oldu: `marked`.
     if home = files.keys.find { |path| files[path].includes?("\npub trait #{last}\nend\n") }
       text = marked(with_header(text, "import #{home}"), {last => spoken(home)})
@@ -341,6 +347,18 @@ pub def unfolded(text : String, files : Hash(String, String)) : String
     files[homes[0]].split("\n").each { |one| text = with_header(text, one) if one.starts_with?("import ") }
   end
   text
+end
+
+# *line*'ın yerine, metnin içinde duran `module name`in gövdesi.
+def with_inner(text : String, line : String, name : String) : String
+  lines = text.split("\n")
+  at = lines.index { |one| one.strip == "module #{name}" }
+  stop = at ? closing(lines, at + 1) : nil
+  return text unless at && stop
+  from = lines[at].size - lines[at].lstrip.size + 2
+  pad = " " * (line.size - line.lstrip.size)
+  body = lines[at + 1...stop].map { |one| one.size > from ? "#{pad}#{one[from..-1]}" : "" }.join("\n")
+  lines.map { |one| one == line ? body : one }.join("\n")
 end
 
 # Modülün kendi def'i ya da makrosu `pub` olur; bilerek `private` yazılana dokunulmaz.

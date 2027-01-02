@@ -45,9 +45,9 @@ def stuck(iyi : String, into : String, name : String, edits : Array(String), dee
   said
 end
 
-TEST = Regex.new("^( *)test .* do\\s*$")
+TEST = Regex.new("^(?:( *)test .* do|(?:pub |private |abstract )*(?:class|struct) .*)\\s*$")
 
-# Testi onarır. Onarılamayan tek `test` bloğu kenara konur, ötekilere bakılır, sonda
+# Testi onarır. Onarılamayan tek `test` bloğu ya da sınıf kenara konur, ötekilere bakılır, sonda
 # hepsi yerine döner: bir testin hatası öbürlerininkini gizlemesin.
 pub def mend_test(iyi : String, into : String, name : String, edits : Array(String)) : Nil
   aside = [] of String
@@ -70,13 +70,13 @@ pub def mend_test(iyi : String, into : String, name : String, edits : Array(Stri
   File.write(path, text.split("\n").map { |line| line.starts_with?("# c2i kenar ") ? aside[line[12..-1].to_i] : line }.join("\n"))
 end
 
-# *line*'ı saran `test ... do` bloğunun ilk ve son satırı, sıfırdan.
+# *line*'ı saran `test ... do` bloğunun ya da en dıştaki sınıfın ilk ve son satırı, sıfırdan.
 pub def block_at(lines : Array(String), line : Int32) : Tuple(Int32, Int32)?
   from = line - 1
   while from >= 0 && from < lines.size
     if found = TEST.match(mask(lines[from]))
       stop = from + 1
-      while stop < lines.size && lines[stop] != "#{found[1]}end"
+      while stop < lines.size && lines[stop] != "#{found[1]?}end"
         stop += 1
       end
       return stop < lines.size && stop >= line - 1 ? {from, stop} : nil

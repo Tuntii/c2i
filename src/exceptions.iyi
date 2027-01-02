@@ -17,7 +17,7 @@ CALLED  = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise\\([A-Z@:]")
 TEXT    = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise(\\s+)\"")
 TRAILER = Regex.new("^(\\s*)(?:(@?[a-z_][A-Za-z0-9_]*)\\s*=\\s*)?(.+?)\\s+rescue\\s+(.+?)\\s*$")
 LEAVES  = Regex.new("^(?:return|next|break|raise|throw)\\b")
-DEF     = Regex.new("^\\s*(?:pub\\s+|private\\s+|protected\\s+)*def\\s+([a-z_][A-Za-z0-9_]*[?!]?)(?:\\((.*)\\))?(\\s*:\\s*.+?)?\\s*$")
+DEF     = Regex.new("^\\s*(?:pub\\s+|private\\s+|protected\\s+)*def\\s+(?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)(?:\\((.*)\\))?(\\s*:\\s*.+?)?\\s*$")
 PARAM   = Regex.new("^([a-z_][A-Za-z0-9_]*)\\s*(?::[^=]*)?(?:=.*)?$")
 RETURN  = Regex.new("(^|[^A-Za-z0-9_.:@])return\\b")
 OPENS   = Regex.new("(?:\\bdo(?:\\s*\\|[^|]*\\|)?|\\{(?:\\s*\\|[^|]*\\|)?)\\s*$")
@@ -415,7 +415,7 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
   born = born_in(body_codes).select { |one| !Regex.new("(^|[^A-Za-z0-9_.:@])#{one}\\b(?:[^:=]|$)").match(told).nil? && !known?(codes, top, opening, one) }
   if (leaves && nested_return?(body_codes)) || barred
     # Blokta `return`, `yield` ve `super` yazılamaz; gövde kendi def'ine çıkar.
-    return nil if barred || !whole || !born.empty?
+    return nil if barred || !whole || !born.empty? || codes[top].includes?("def self.")
     called = whole[1]
     given = [] of String
     params = whole[2]? || ""

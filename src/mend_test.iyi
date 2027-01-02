@@ -57,4 +57,5 @@ test "the test block around a line" do
   assert_eq("2-5", (found = block_at(lines, 5)) ? "#{found[0]}-#{found[1]}" : "yok")
   assert_nil(block_at(lines, 7))
   assert_nil(block_at(lines, 1))
+  assert(!block_at(["pub class A < B", "  x", "end"], 2).nil?)
 end

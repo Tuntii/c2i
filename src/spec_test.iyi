@@ -116,3 +116,7 @@ end
 test "`fail` inside a block is a raise" do
   assert(written("x { fail(\"no\") }\ny.fail(1)").includes?("x { raise(\"no\") }\ny.fail(1)"))
 end
+
+test "a spawned fiber is a task of the test's group" do
+  assert(written("it \"a\" do\n  spawn { b }\n  c.spawn { d }\nend").includes?("test \"a\" do\n  group do |tasks|\n    tasks.spawn { b }\n    c.spawn { d }\n  end\nend"))
+end
