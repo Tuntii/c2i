@@ -36,6 +36,8 @@ def prepared(s):
     if i < j:
         s = s[:i] + s[s.index("\nend\n", j) + 5:]
     s = re.sub(r"(?:HTTP::Client::)?Response\.from_io\((.+?), decompress: false\)", r"wire(\1)", s)
+    # Aşağıdaki `::*` Kemal'in `Log`unu da getirir; testteki kütüphaneninkidir.
+    s = re.sub(r'(^|[^\w:."])Log\.', r"\1Std::Log::Log.", s, flags=re.M)
     used = sorted(n for n in NAMES if re.search(rf"\b{n}\b", s))
     head = "import macros::*\nimport kemal_and_others::*\nimport spec_helper::{" + ", ".join(used) + "}\n"
     if re.search(r"\bwire\(", s) and not re.search(r"compat/http::\{[^}]*\bwire\b", s):

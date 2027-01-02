@@ -264,6 +264,8 @@ pub def named(text : String) : String
   text.gsub(NAMED, "\\1.class_name}")
 end
 
+TEMPLATE = Regex.new("(^|[^A-Za-z0-9_:])Eiy\\.embed\\b")
+
 # `x.is_a?(Nil) ? y : x`: bloğun içinden de yazılan `x`in tipi iyi'de daralmaz, bir ada alınır.
 pub def kept_nil(text : String) : String
   return text unless text.includes?(".is_a?(Nil) ?")
@@ -388,7 +390,8 @@ pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Na
     edits += n
     line, n = types(line, known, imports, own, nested)
     edits += n
-    body << line
+    # Makronun içinde de durur, açıldığı modül `Eiy`yi import etmemiştir.
+    body << line.gsub(TEMPLATE, "\\1::Std::Eiy::Eiy.embed")
   end
   {loosened(widened(unrolled(decided(with_imports(body, imports))))), edits}
 end

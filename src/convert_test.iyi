@@ -173,3 +173,9 @@ test "a class named in text, and a choice that no longer narrows" do
   assert_eq("  @a = (kept = %var{key}).is_a?(Nil) ? {{value[:default]}} : kept", kept_nil("  @a = %var{key}.is_a?(Nil) ? {{value[:default]}} : %var{key}"))
   assert_eq("a.is_a?(Nil) ? 1 : b", kept_nil("a.is_a?(Nil) ? 1 : b"))
 end
+
+test "a template opened in a macro names its library in full" do
+  rules = Rules.new
+  rules.add(DEFAULT)
+  assert_includes(rewrite("module a\n\nECR.embed {{ file }}, io", rules)[0], "\n::Std::Eiy::Eiy.embed {{ file }}, io")
+end
