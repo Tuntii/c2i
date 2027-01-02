@@ -2,7 +2,7 @@ module spec_test
 
 import rules::{Rules, DEFAULT}
 import packages::{Names}
-import spec::{reborn, spec}
+import spec::{reborn, spec, hooked}
 
 def written(source : String, reset : Bool = false) : String
   rules = Rules.new
@@ -119,4 +119,9 @@ end
 
 test "a spawned fiber is a task of the test's group" do
   assert(written("it \"a\" do\n  spawn { b }\n  c.spawn { d }\nend").includes?("test \"a\" do\n  group do |tasks|\n    tasks.spawn { b }\n    c.spawn { d }\n  end\nend"))
+end
+
+test "hooks of a group go into its tests" do
+  given = "describe \"a\" do\n  before_each do\n    x.clear\n  end\n  after_each do\n    y.clear\n  end\n  it \"b\" do\n    z\n  end\nend\nit \"c\" do\n  w\nend"
+  assert_eq("describe \"a\" do\n  it \"b\" do\n    x.clear\n    z\n    y.clear\n  end\nend\nit \"c\" do\n  w\nend", hooked(given))
 end

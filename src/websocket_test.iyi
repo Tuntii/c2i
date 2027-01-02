@@ -33,7 +33,7 @@ def serving(first : HTTPHandler, &block : Int32 -> _) : Nil
   server.bind_tcp("127.0.0.1", 0)
   group do |g|
     g.spawn(unit: :same) { server.listen; 0 }
-    block.call(server.addresses[0].split(':').last.to_i)
+    block.call(server.addresses[0].port)
     server.close
     0
   end

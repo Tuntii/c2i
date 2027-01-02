@@ -76,6 +76,9 @@ end
 pub class EOFError < IOError
 end
 
+pub class IOTimeoutError < IOError
+end
+
 pub class FileError < IOError
 end
 

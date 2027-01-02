@@ -103,9 +103,13 @@
 "Process" = "std/process::Process"
 "OptionParser" = "std/option_parser::OptionParser"
 "Log" = "std/log::Log"
+"ECR" = "std/eiy::Eiy"
 "Log::Metadata::Value" = "compat/crystal::LogValue"
 "UUID" = "std/uuid::UUID"
 "HTTP::Server" = "compat/http::HTTPServer"
+"Socket::IPAddress" = "compat/http::HTTPAddress"
+"TCPSocket" = "compat/socket::TCPSocket"
+"IO::TimeoutError" = "compat/exceptions::IOTimeoutError"
 "HTTP::Status" = "compat/http::HTTPStatus"
 "HTTP::Cookies" = "compat/http::HTTPCookies"
 "HTTP::Cookie" = "std/cookie::Cookie"
@@ -297,6 +301,13 @@ kind = "auto"
 match = '\bString\.build\b'
 why = "iyi'nin String.build'i `IO` vermez, `IO` isteyen def'e geçirilemez"
 replace = "Compat::Crystal.text_of"
+
+[[rule]]
+id = "log-capture"
+kind = "auto"
+match = '(?:::)?\bLog\.capture\b'
+why = "iyi'nin günlüğünde test yakalayıcısı yok"
+replace = "Compat::Crystal.log_capture"
 
 [[rule]]
 id = "base64-decode"

@@ -87,6 +87,12 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
       bare = Regex.new("(^|[^A-Za-z0-9_:\"])#{found[1]}\\b")
       whole = lines.map { |one| Regex.new("^\\s*(#|import |(pub |private |abstract )*(class|struct|enum|module|alias|trait) )") === one ? one : one.gsub(bare, "\\1#{ours[0]}::#{found[1]}") }.join("\n")
       made << Guess.new(name, whole, "`#{found[1]}` projeninki olarak yazıldı") if whole != text
+      # Testin en dışında `Log` kütüphaneninkidir; projeninki tutmazsa o denenir.
+      if library = [found[2], found[3]].find { |one| one.starts_with?("Std::") }
+        row = row.gsub(bare, "\\1#{library}::#{found[1]}")
+        made << Guess.new(name, with_line(text, line, row), "`#{found[1]}` kütüphaneninki olarak yazıldı")
+        row = lines[line - 1]
+      end
     end
   end
   # Crystal'in `gsub` bloğu ne dönerse metne çevirir.

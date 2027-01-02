@@ -14,6 +14,7 @@ import std/file::{File, FileIO, IOError}
 import std/regex::{Regex}
 import std/format::{sprintf}
 import std/option_parser::{OptionParser}
+import std/log::{Log, Entry, MemoryBackend, Severity}
 pub import std/slice
 pub import std/named_tuple
 import std/slice::{Slice, Bytes}
@@ -709,6 +710,95 @@ pub class AtomicRef(T)
     @value = value
     old
   end
+end
+
+# Crystal'in `log/spec`i: blok koşarken yazılan kayıtlar, sırayla sorulur.
+pub struct LogData
+  def initialize(@pairs : Hash(String, String))
+  end
+
+  def [](key : Symbol | String) : String
+    @pairs[key.to_s]
+  end
+
+  def []?(key : Symbol | String) : String?
+    @pairs[key.to_s]?
+  end
+end
+
+pub struct LogLine
+  getter source : String
+  getter severity : Severity
+  getter message : String
+  getter data : LogData
+
+  def initialize(@source : String, @severity : Severity, @message : String, @data : LogData)
+  end
+end
+
+# shortcut: kaydın `exception`ı yok, `data` değerleri düz metin; iyi'nin günlüğü öyle tutuyor.
+pub class LogLines
+  @entry : Entry?
+
+  def initialize(@backend : MemoryBackend, @source : String)
+    @read = 0
+  end
+
+  def entry : LogLine
+    found = @entry || raise "günlük kaydı sorulmadı"
+    LogLine.new(found.source, found.severity, found.message, LogData.new(found.data))
+  end
+
+  # Uyan ilk kayda kadar ilerler.
+  def check(level : Severity, said : String | Regex) : LogLines
+    while found = upcoming
+      return self if fits?(found, level, said)
+    end
+    raise "#{level} #{said.inspect} günlükte yok: #{@backend.output}"
+  end
+
+  # Sıradaki kayıt tam bu olmalı.
+  def next(level : Severity, said : String | Regex) : LogLines
+    found = upcoming
+    raise "#{level} #{said.inspect} bekleniyordu: #{found ? found.message : "kayıt yok"}" unless found && fits?(found, level, said)
+    self
+  end
+
+  def empty : Nil
+    found = upcoming
+    raise "günlük boş değil: #{found.message}" if found
+  end
+
+  def clear : Nil
+    @read = @backend.entries.size
+  end
+
+  private def fits?(found : Entry, level : Severity, said : String | Regex) : Bool
+    found.severity == level && (said.is_a?(Regex) ? !said.match(found.message).nil? : found.message == said)
+  end
+
+  private def upcoming : Entry?
+    rows = @backend.entries
+    while @read < rows.size
+      found = rows[@read]
+      @read += 1
+      next unless @source.empty? || found.source == @source || found.source.starts_with?("#{@source}.")
+      @entry = found
+      return found
+    end
+    nil
+  end
+end
+
+# `Log.capture(kaynak) { |logs| ... }`
+pub def log_capture(source : String = "", level : Severity = Severity::Trace, &) : Nil
+  root = Log.root
+  before = {root.level, root.backend}
+  backend = MemoryBackend.new
+  Log.setup(level, backend)
+  yield LogLines.new(backend, source)
+  root.level = before[0]
+  root.backend = before[1]
 end
 
 # Crystal'in `Base64.decode`u bayt verir, iyi'ninki metin.

@@ -1,0 +1,67 @@
+# Crystal'in `TCPSocket`i, iyi'nin `IyiSocket`i üstünde.
+# `convert` bunu çıktıya kopyalar.
+module compat/socket
+
+import std/slice::{Bytes, Slice}
+import std/socket::{IyiSocket, SocketError}
+import std/time::{Span}
+import compat/crystal
+import compat/crystal::{CustomIO}
+import compat/exceptions::{IOError, IOTimeoutError, throw}
+
+pub class TCPSocket < CustomIO
+  @socket : IyiSocket
+  @shut : Bool = false
+
+  def initialize(host : String, port : Int32)
+    super()
+    made = IyiSocket.connect(host, port)
+    throw IOError.new("#{host}:#{port}: #{made.is_a?(SocketError) ? made.message : "bağlanılamadı"}") unless made.is_a?(IyiSocket)
+    @socket = made
+  end
+
+  def self.open(host : String, port : Int32, & : TCPSocket -> R) : R forall R
+    made = new(host, port)
+    defer made.close
+    yield made
+  end
+
+  def read_timeout=(span : Span) : Nil
+    @socket.read_timeout_ms = span.total_milliseconds.to_i32
+  end
+
+  def write_timeout=(span : Span) : Nil
+    @socket.write_timeout_ms = span.total_milliseconds.to_i32
+  end
+
+  def write(slice : Bytes) : Nil
+    checked(@socket.write(slice))
+  end
+
+  def read(slice : Bytes) : Int32
+    checked(@socket.read(slice))
+  end
+
+  # Yazılan hemen gider.
+  def flush : Nil
+  end
+
+  def close : Nil
+    return if @shut
+    @shut = true
+    @socket.close
+  end
+
+  def closed? : Bool
+    @shut
+  end
+
+  private def checked(done) : Int32
+    return done if done.is_a?(Int32)
+    if done.is_a?(SocketError)
+      throw IOTimeoutError.new(done.message) if done.timed_out?
+      throw IOError.new(done.message)
+    end
+    throw IOError.new("iptal edildi")
+  end
+end

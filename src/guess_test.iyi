@@ -43,6 +43,7 @@ end
 test "an ambiguous name is the project's" do
   assert_eq("x = Mine::Options::Options.new", guesses({"a" => "x = Options.new"}, "a", "'Options' is ambiguous here: it is exported by both Compat::Crystal and Mine::Options. Qualify it", 1, 5)[0].text)
   assert_eq(0, guesses({"a" => "x = Options.new"}, "a", "'Options' is ambiguous here: it is exported by both B and Mine. Qualify it", 1, 5).size)
+  assert_eq("Std::Log::Log.setup", guesses({"a" => "Log.setup"}, "a", "'Log' is ambiguous here: it is exported by both Mine and Std::Log. Qualify it", 1, 1)[1].text)
 end
 
 test "a private type in an exported signature opens" do

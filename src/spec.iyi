@@ -94,9 +94,61 @@ def shown(lines : Array(String)) : Array(String)
   lines.map { |line| KIND === line ? "pub #{line}" : line.includes?("class_") ? classed(line) : line }
 end
 
+HOOK = Regex.new("^(\\s+)(before|after)_each do\\s*$")
+
+# `describe` içindeki `before_each`/`after_each`in gövdesi o grubun her testine yazılır.
+# shortcut: kalan test `after_each`i koşmaz, panic testi orada bitirir.
+pub def hooked(source : String) : String
+  lines = source.split("\n")
+  loop do
+    code = mask(lines.join("\n")).split("\n")
+    at = code.index { |line| HOOK === line }
+    return lines.join("\n") unless at
+    found = HOOK.match(code[at])
+    return lines.join("\n") unless found
+    pad = found[1]
+    stop = at
+    while stop < code.size && code[stop].rstrip != "#{pad}end"
+      stop += 1
+    end
+    top = at
+    while top >= 0 && !(GROUP === code[top] && code[top].size - code[top].lstrip.size < pad.size)
+      top -= 1
+    end
+    return lines.join("\n") if top < 0 || stop >= code.size
+    edge = "#{" " * (code[top].size - code[top].lstrip.size)}end"
+    body = lines[at + 1...stop].map(&.strip)
+    made = lines[0..top]
+    closing : String? = nil
+    inside = true
+    row = top + 1
+    while row < lines.size
+      inside = false if code[row].rstrip == edge
+      if row >= at && row <= stop
+        row += 1
+        next
+      end
+      if (ending = closing) && code[row].rstrip == ending
+        body.each { |line| made << "#{ending.chomp("end")}  #{line}" }
+        closing = nil
+      end
+      made << lines[row]
+      if inside && (test = IT.match(code[row]))
+        if found[2] == "before"
+          body.each { |line| made << "#{test[1]}  #{line}" }
+        else
+          closing = "#{test[1]}end"
+        end
+      end
+      row += 1
+    end
+    lines = made
+  end
+end
+
 # *reset*: projenin `Spec.before_each`i varsa her testin ilk satırı olur.
 pub def spec(name : String, source : String, rules : Rules, reset : Bool = false, packages : Array(Names) = [] of Names) : Spec
-  text = wired(braces(reborn(source, packages)))
+  text = wired(braces(reborn(hooked(source), packages)))
   code = mask(text).split("\n")
   body = ["module #{name}", ""]
   open = [] of String

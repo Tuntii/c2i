@@ -1,5 +1,6 @@
 module crystal_test
 
+import std/log::{Log}
 import std/time::{Time}
 import std/slice::{Bytes}
 import std/file::{File}
@@ -298,4 +299,15 @@ end
 
 test "base64 gives bytes" do
   assert_eq("a\u0001".to_slice, Compat::Crystal.base64_bytes("YQE="))
+end
+
+test "what is logged in a block is asked in order" do
+  Compat::Crystal.log_capture("db") do |logs|
+    Log.for("db").debug("one", query: "42")
+    Log.for("web").info("other")
+    Log.for("db.pool").info("two")
+    assert_eq("42", logs.check(:debug, /^on/).entry.data[:query])
+    logs.next(:info, "two")
+    logs.empty
+  end
 end

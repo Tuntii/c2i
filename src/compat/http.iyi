@@ -17,6 +17,19 @@ import std/mime::{MIME}
 import std/signal::{Signal}
 import std/time::{Time}
 
+# Sunucunun dinlediği adres: Crystal'in `Socket::IPAddress`i.
+pub struct HTTPAddress
+  getter address : String
+  getter port : Int32
+
+  def initialize(@address : String, @port : Int32)
+  end
+
+  def to_s : String
+    "#{@address.includes?(":") ? "[#{@address}]" : @address}:#{@port}"
+  end
+end
+
 # Büyük küçük harf ayırmayan, bir ada birden çok değer tutan başlıklar.
 pub class HTTPHeaders
   @rows : Array(Tuple(String, String))
@@ -711,25 +724,23 @@ pub class HTTPServer
   def initialize(@handlers : Array(HTTPHandler))
   end
 
-  def bind_tcp(host : String, port : Int32, reuse_port : Bool = false) : String
+  def bind_tcp(host : String, port : Int32, reuse_port : Bool = false) : HTTPAddress
     raise "Already bound" if @listener
     listener = IyiSocket.listen(host, port)
     @listener = listener
     addresses[0]
   end
 
-  def bind_tcp(port : Int32, reuse_port : Bool = false) : String
+  def bind_tcp(port : Int32, reuse_port : Bool = false) : HTTPAddress
     bind_tcp("127.0.0.1", port, reuse_port)
   end
 
-  # Crystal'de `Socket::Address`, burada metni.
-  def addresses : Array(String)
-    return [] of String unless listener = @listener
-    host = listener.local_address
-    ["#{host.includes?(":") ? "[#{host}]" : host}:#{listener.local_port}"]
+  def addresses : Array(HTTPAddress)
+    return [] of HTTPAddress unless listener = @listener
+    [HTTPAddress.new(listener.local_address, listener.local_port)]
   end
 
-  def each_address(& : String -> _) : Nil
+  def each_address(& : HTTPAddress -> _) : Nil
     addresses.each { |address| yield address }
   end
 
