@@ -93,3 +93,8 @@ test "a return type written from the root is a return type" do
   made = shapes("{% for m in X %}\n  def {{ m.id }}(a : Int32) : ::String\n  end\n{% end %}", "1")
   assert_includes(made, "(a : Int32) : ::String\n")
 end
+
+test "an end inside a macro loop does not close the class" do
+  made = shapes("class A\n  include Comparable(A)\n  {% for m in X %}\ndef {{ m.id }}\n  1\nend\n{% end %}\n  def <=>(other)\n    0\n  end\nend", "1")
+  assert(made.ends_with?("  end\nend\n\nimpl Comparable for A\nend"))
+end

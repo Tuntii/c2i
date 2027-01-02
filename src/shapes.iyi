@@ -12,6 +12,8 @@ TYPED   = Regex.new("^def [a-z_][A-Za-z0-9_]*[?!]?(?:\\(.*\\))? : \\S")
 FIXED   = Regex.new("^[A-Z][A-Za-z0-9_]*\\s*=[^=]")
 ORDER   = Regex.new("^(\\s*def\\s+<=>\\(other(?:\\s*:\\s*[^)]+)?\\))\\s*$")
 LEVEL   = Regex.new("^(\\s*)def\\s+[a-z_{]")
+MACRO_OPENS = Regex.new("\\{%-?\\s*(?:for|if|unless|begin)\\b")
+MACRO_ENDS  = Regex.new("\\{%-?\\s*end\\b")
 RESULT  = Regex.new("(\\)|def\\s+\\S+)\\s*:\\s*(?:::)?[A-Z(]")
 GUESSES = {
   Regex.new("([(\\s][a-z_][a-z0-9_]*) = (Program\\.args|ARGV)\\b") => "\\1 : Array(String) = \\2",
@@ -154,8 +156,12 @@ pub def shapes(text : String, version : String) : String
   body = [] of String
   open = [] of Type
   impls = [] of String
+  # `{% for %}` içindeki `end` onu saran sınıfınki değildir, girintisi öyle dese de.
+  inside = 0
+  since = [] of Int32
   codes.each_with_index do |code, index|
     line = lines[index]
+    inside += code.scan(MACRO_OPENS).size - code.scan(MACRO_ENDS).size if code.includes?("{%")
     if code.strip.empty?
       body << line
       next
@@ -177,6 +183,7 @@ pub def shapes(text : String, version : String) : String
     end
     if type = OPEN.match(code)
       open << Type.new(depth, type[2], type[3]? || "", type[4]? || "")
+      since << inside
       if type[4]? == "IO"
         line = line.rstrip.chomp("IO") + "CustomIO"
       end
@@ -232,8 +239,9 @@ pub def shapes(text : String, version : String) : String
       line = "#{kept} = #{shared[2]}\n\npub def #{shared[1]} : #{shared[3]}\n  #{kept}\nend"
     end
     body << line
-    if code.strip == "end" && !open.empty? && open[-1].depth == depth
+    if code.strip == "end" && !open.empty? && open[-1].depth == depth && since[-1] == inside
       open.pop
+      since.pop
       if depth == 0 && !impls.empty?
         impls.each { |one| body << "" << one }
         impls = [] of String
