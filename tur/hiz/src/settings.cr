@@ -1,4 +1,5 @@
-# The toml shard: reads the same 400 tables 150 times.
+# The toml shard: reads the same 400 tables 150 times. The shard raises and rescues an error for
+# three keys of each table, and that takes most of the time in both languages.
 require "toml"
 
 module Settings
