@@ -1,4 +1,4 @@
-# `bench/kemal-cr/app.cr`in aynısı, `ornek/kemal-iyi` ile. O klasörün içinde derlenir.
+# `bench/http/kemal/app.cr`in aynısı, `examples/kemal-iyi` ile. O klasörün içinde derlenir.
 module app
 
 import kemal::*

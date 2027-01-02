@@ -1,4 +1,4 @@
-# `bench/kemal-cr/app.cr`in aynısı, çevrilmiş Kemal ile. `convert` çıktısının içinde derlenir.
+# `bench/http/kemal/app.cr`in aynısı, çevrilmiş Kemal ile. `convert` çıktısının içinde derlenir.
 module tur_app
 
 import kemal_and_others

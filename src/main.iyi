@@ -20,14 +20,14 @@ import convert::{migrate, convert, ask, version_of, qualified, Converted, Refusa
 import extend::{absorbed, extended, fleshed?, homes?, mixins, reachable, reaches?, rewrapped, stubs, taken_in, unwrapped, without}
 import packages::{exports, with_namesakes, packages, names, names_for_tests, iyi_files, Names, spaces}
 
-AGENT  = {{ read_file("rules/ajan.md") }}
-COMPAT = {{ read_file("compat/http.iyi") }}
-FORM = {{ read_file("compat/form.iyi") }}
-COMPRESS = {{ read_file("compat/compress.iyi") }}
-STATIC = {{ read_file("compat/static.iyi") }}
-SOCKETS = {{ read_file("compat/websocket.iyi") }}
-CRYSTAL = {{ read_file("compat/crystal.iyi") }}
-THROWN = {{ read_file("compat/exceptions.iyi") }}
+AGENT  = {{ read_file("#{__DIR__}/rules/agent.md") }}
+COMPAT = {{ read_file("#{__DIR__}/compat/http.iyi") }}
+FORM = {{ read_file("#{__DIR__}/compat/form.iyi") }}
+COMPRESS = {{ read_file("#{__DIR__}/compat/compress.iyi") }}
+STATIC = {{ read_file("#{__DIR__}/compat/static.iyi") }}
+SOCKETS = {{ read_file("#{__DIR__}/compat/websocket.iyi") }}
+CRYSTAL = {{ read_file("#{__DIR__}/compat/crystal.iyi") }}
+THROWN = {{ read_file("#{__DIR__}/compat/exceptions.iyi") }}
 
 HELP = <<-TEXT
   crystaltoiyi: Crystal projesini iyi'ye taşır
@@ -38,7 +38,7 @@ HELP = <<-TEXT
         iyi modüllerini, KALAN.md, kalan.json ve AJAN.md yazar
         --iyi22: `migrate` bilen iyi 0.22 (varsayılan: iyi)
         --iyi:   çıkanı denetleyen iyi (varsayılan: iyi)
-        --tree:  Crystal'i ayrıştıran tree/tree.cr (varsayılan: ./c2i-tree); yalnız `x` ile `x!` çakışınca gerekir
+        --tree:  Crystal'i ayrıştıran src/tree.cr (varsayılan: ./c2i-tree); yalnız `x` ile `x!` çakışınca gerekir
     crystaltoiyi spec KLASÖR|DOSYA --out KLASÖR [--in KLASÖR] [--rules DOSYA]
         `*_spec.cr` testlerini `*_test.iyi` olarak yazar
         --in: `convert`in çıktısı; türler oradan import edilir
@@ -179,7 +179,7 @@ def untwinned(project : String, into : String, tree : String) : String
   twins = clashing(files.keys.select(&.starts_with?("src/")).map { |path| files[path] })
   return project if twins.empty?
   said = Process.run(tree, [project])
-  fail "#{twins.join("!, ")}! ile ünlemsizi ayrı def; yerlerini `#{tree}` bulur, o da çalışmadı (kur: crystal build -o c2i-tree tree/tree.cr)" unless said.is_a?(ProcessResult)
+  fail "#{twins.join("!, ")}! ile ünlemsizi ayrı def; yerlerini `#{tree}` bulur, o da çalışmadı (kur: crystal build -o c2i-tree src/tree.cr)" unless said.is_a?(ProcessResult)
   fail "#{tree}: #{said.stderr.strip}" unless said.success?
   made = told_apart(said.stdout, files, twins)
   fail made if made.is_a?(String)

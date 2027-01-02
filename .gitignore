@@ -1,6 +1,7 @@
 .build/
 *.exe
 /c2i
+/crystaltoiyi
 /c2i-tree
 lib/
 .claude/

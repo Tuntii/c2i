@@ -1,4 +1,4 @@
-module duman_test
+module smoke_test
 
 import kemal_and_others
 import std/http::{HTTP, Response}

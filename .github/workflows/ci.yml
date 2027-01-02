@@ -42,24 +42,24 @@ jobs:
 
       - name: Build
         run: |
-          iyi build -o crystaltoiyi main.iyi
-          crystal build -o c2i-tree tree/tree.cr
+          iyi build -o crystaltoiyi src/main.iyi
+          crystal build -o c2i-tree src/tree.cr
 
-      - name: Convert ornek/greeter (Linux and macOS)
+      - name: Convert examples/greeter (Linux and macOS)
         if: runner.os != 'Windows'
         run: |
-          ./crystaltoiyi check ornek/greeter
-          CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)" ./crystaltoiyi convert ornek/greeter --out ../greeter-iyi
-          ./crystaltoiyi spec ornek/greeter/spec --out ../greeter-iyi --in ../greeter-iyi
-      - name: Convert ornek/greeter (Windows)
+          ./crystaltoiyi check examples/greeter
+          CRYSTAL_PATH="$(crystal env CRYSTAL_PATH)" ./crystaltoiyi convert examples/greeter --out ../greeter-iyi
+          ./crystaltoiyi spec examples/greeter/spec --out ../greeter-iyi --in ../greeter-iyi
+      - name: Convert examples/greeter (Windows)
         if: runner.os == 'Windows'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          ./crystaltoiyi check ornek/greeter
+          ./crystaltoiyi check examples/greeter
           $env:CRYSTAL_PATH = crystal env CRYSTAL_PATH
-          ./crystaltoiyi convert ornek/greeter --out ../greeter-iyi
+          ./crystaltoiyi convert examples/greeter --out ../greeter-iyi
           Remove-Item Env:CRYSTAL_PATH
-          ./crystaltoiyi spec ornek/greeter/spec --out ../greeter-iyi --in ../greeter-iyi
+          ./crystaltoiyi spec examples/greeter/spec --out ../greeter-iyi --in ../greeter-iyi
       # `convert` exits 0 with modules left to finish, so the compiler has the last word.
       - name: Compile the converted module
         working-directory: ../greeter-iyi
@@ -70,6 +70,6 @@ jobs:
 
       - name: Test the tool
         run: iyi test
-      - name: Test ornek/kemal-iyi
-        working-directory: ornek/kemal-iyi
+      - name: Test examples/kemal-iyi
+        working-directory: examples/kemal-iyi
         run: iyi test

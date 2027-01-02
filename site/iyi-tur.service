@@ -5,7 +5,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /opt/iyi-tur/bin/tur.py
+ExecStart=/usr/bin/python3 /opt/iyi-tur/bin/run.py
 Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
 Nice=15
 TimeoutStartSec=3h

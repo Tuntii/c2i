@@ -1,7 +1,7 @@
 """Kemal'in iki sürümüne aynı ham HTTP isteklerini atıp cevapları karşılaştırır.
 
-    esit.py al PROGRAM cevaplar.json      bir programın cevaplarını yazar
-    esit.py bak crystal.json iyi.json     farkları yazar; beklenmeyen fark varsa 1 döner
+    compare.py al PROGRAM cevaplar.json      bir programın cevaplarını yazar
+    compare.py bak crystal.json iyi.json     farkları yazar; beklenmeyen fark varsa 1 döner
 
 Programlar: `app.cr` (asıl Kemal) ve `app.iyi` (çevrilmiş Kemal). İki kayıt aynı makinede alınmalı.
 """

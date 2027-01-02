@@ -1,6 +1,6 @@
 # SSE ve WebSocket, çevrilmiş Kemal'in gerçek sunucusunda. Kemal'in `spawn` ve
 # ham soketle yazılmış testleri çevrilmediğinden onların yerine de geçer.
-module canli_test
+module live_test
 
 import kemal_and_others
 import std/http::{HTTP, Response}

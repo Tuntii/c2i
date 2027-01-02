@@ -9,4 +9,4 @@ habitat luckyframework/habitat v0.4.9 4ed6697add28eff7ffab17e7cc268c4065cf8807
 faker askn/faker v0.9.0 458aed064ea36cd98024a8922dfc85a6b40151cd
 color crystal-term/color v1.0.0 eae7395c04c5bdddace30c59e189362ebdc0df09
 slang jeromegn/slang v1.7.3 901df64c9a1c1df91d3acd00762509c9b6d3cfd8
-kemal kemalcr/kemal v1.15.0 6ee3783c3bb3e2b08435615d34a916e90ea1d88c ornek/kemal.toml
+kemal kemalcr/kemal v1.15.0 6ee3783c3bb3e2b08435615d34a916e90ea1d88c examples/kemal.toml

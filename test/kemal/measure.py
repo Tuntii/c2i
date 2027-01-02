@@ -1,8 +1,8 @@
 """Kemal'in kendi testlerini çevrilmiş Kemal'e karşı ölçer.
 
-  crystaltoiyi convert KEMAL --out CIKTI --rules ornek/kemal.toml
-  crystaltoiyi spec KEMAL/spec --out TESTLER --in CIKTI --rules ornek/kemal.toml
-  python bench/kemal-test/kos.py KEMAL CIKTI TESTLER [ad ...]
+  crystaltoiyi convert KEMAL --out CIKTI --rules examples/kemal.toml
+  crystaltoiyi spec KEMAL/spec --out TESTLER --in CIKTI --rules examples/kemal.toml
+  python test/kemal/measure.py KEMAL CIKTI TESTLER [ad ...]
 
 Derlenmeyen testi çıkarıp kalanı koşar; nedenler `CIKTI/olcum/AD.log`da. Testler
 CIKTI'ya kopyalanır, KEMAL ve TESTLER değişmez. Tamamı iki dakikadan biraz fazla sürer.
@@ -15,8 +15,8 @@ HELPER = open(HERE + "/spec_helper.iyi", encoding="utf8").read()
 NAMES = re.findall(r"^pub (?:class|def) ([A-Za-z_]+)", HELPER, flags=re.M)
 # Çevrilmeyen parçaların testleri.
 LEFT_OUT = {"all"}
-# Kemal'in değil bizim testlerimiz, gerçek sunucuda: `kos.py ... duman canli`.
-OWN = ("duman", "canli")
+# Kemal'in değil bizim testlerimiz, gerçek sunucuda: `measure.py ... smoke live`.
+OWN = ("smoke", "live")
 TEST = re.compile(r'^\s*test "', re.M)
 LIMIT = 150  # saniye; sunucu yüklüyken tek dosyanın derlemesi 50 saniyeyi aşıyor
 # Dosyanın kendi modülü küçük harflidir, testin malzemesi olan `module GuardRules` değil.

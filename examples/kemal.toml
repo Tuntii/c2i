@@ -1,4 +1,4 @@
-# Kemal'i çevirirken `--rules ornek/kemal.toml`: yalnız ona özel farklar.
+# Kemal'i çevirirken `--rules examples/kemal.toml`: yalnız ona özel farklar.
 
 [[rule]]
 id = "kemal-misses"

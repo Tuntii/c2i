@@ -52,6 +52,6 @@ Derlenir ama başka iş yapar; aramadan bulunmaz:
   Dışarıdan gelen yolu böyle ekleme, klasörün dışına çıkılır. `expand` da sondaki `/`yi düşürür.
 - `getter x : T { ... }` bloğu sessizce atılırdı; araç onu `@x ||= ...` yapar.
 - `Server.serve`, `workers: 1` ile bile blokun ulaştığı modül durumunu reddeder;
-  `ornek/kemal-iyi/kemal.iyi`deki kabul döngüsüne bak.
+  `examples/kemal-iyi/kemal.iyi`deki kabul döngüsüne bak.
 
 Ayrıntı: `iyi doc AD`. 0.23 ve sonrasında `iyi guide from-ruby-crystal`, `iyi guide errors`.

@@ -49,7 +49,7 @@ test "a broken rule file is said" do
 end
 
 test "a small project" do
-  report = scan("test/fixtures/kucuk", rules_of)
+  report = scan("test/fixtures/small", rules_of)
   assert_eq(report.files, 1)
   assert_eq(report.count("blocker"), 3) # radix, nope/unknown, String
 end

@@ -4,7 +4,7 @@ module rules
 import std/regex::{Regex}
 import std/toml::{TOML, Any, TOMLError}
 
-pub DEFAULT = {{ read_file("rules/default.toml") }}
+pub DEFAULT = {{ read_file("#{__DIR__}/rules/default.toml") }}
 
 pub struct Rule
   getter id : String
