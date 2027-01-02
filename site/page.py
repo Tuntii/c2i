@@ -3,6 +3,7 @@ Sonuçtaki yazılar yabancı koddan gelir: her değer `e` ya da `n`den geçer.""
 import glob, html, json, os, shutil, sys
 
 REPO = "https://github.com/Tuntii/c2i"
+SITE = "https://iyi.tuntii.com/"
 
 
 def e(value):
@@ -81,12 +82,14 @@ def facts(pairs):
     return '<dl class="facts">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in pairs) + "</dl>"
 
 
-def frame(title, about, body, up="../"):
+def frame(title, about, body, up="../", at=""):
     home = f'<a href="{up}" aria-label="All projects">' if up else ""
     logo = f'<picture><source srcset="{up}logo-dark.svg" media="(prefers-color-scheme: dark)"><img src="{up}logo-light.svg" width="245" height="48" alt="crystaltoiyi"></picture>'
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>{title}</title><meta name="description" content="{about}">
+<link rel="canonical" href="{SITE}{at}"><meta property="og:type" content="website"><meta property="og:site_name" content="crystaltoiyi">
+<meta property="og:title" content="{title}"><meta property="og:description" content="{about}"><meta property="og:url" content="{SITE}{at}"><meta name="twitter:card" content="summary">
 <link rel="icon" href="data:,"><style>{STYLE}</style></head><body><main>
 <header>{home}{logo}{"</a>" if up else ""}</header>
 {body}
@@ -172,6 +175,40 @@ def index(tours):
 <p class="soft">Each run links to its full data as JSON.</p>""", up="")
 
 
+def said(p):
+    name = f'{e(p["name"])} {e(p["tag"])}'
+    if p.get("status") == "failed":
+        return f"{name}, a Crystal project that does not convert to iyi yet, with every compiler message."
+    tests = f' and {n(p, "passed")} of {n(p, "tests")} of its own tests pass' if p.get("status") == "measured" else ""
+    return f'{name} converted from Crystal to iyi: {n(p, "compiled")} of {n(p, "modules")} modules compile{tests}.'
+
+
+def sitemap(tour):
+    """Her tur bütün sayfaları yeniden yazar: `lastmod` turun saatidir."""
+    pages = ["", "speed/", *(f'{e(p["name"])}/' for p in tour["projects"])]
+    rows = "".join(f'<url><loc>{SITE}{x}</loc><lastmod>{e(tour["at"])}</lastmod></url>\n' for x in pages)
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{rows}</urlset>\n'
+
+
+def llms(tour):
+    """Dil modelleri için özet: llmstxt.org."""
+    compiled, modules, passed, tests = totals(tour)
+    rows = "".join(f'- [{e(p["name"])}]({SITE}{e(p["name"])}/): {said(p)}\n' for p in tour["projects"])
+    return f"""# crystaltoiyi
+
+> crystaltoiyi (c2i) converts Crystal projects to iyi, a language that began as a fork of Crystal. This site converts real projects from scratch every four hours, with no fixes by hand, and runs their own tests on the result.
+
+Last run {when(tour)}, iyi {e(tour["iyi"])}, Crystal {e(tour["crystal"])}: {compiled} of {modules} modules compile, {passed} of {tests} original tests pass.
+
+- [Source and how to run it]({REPO})
+- [The iyi language](https://github.com/iyilang/iyi)
+- [Speed]({SITE}speed/): the same programs in Crystal and converted to iyi
+
+## Projects
+
+{rows}"""
+
+
 def detail(p, tours):
     last = tours[-1]
     source = f'https://github.com/{e(p["repo"])}/tree/{e(p["sha"])}'
@@ -216,7 +253,7 @@ def detail(p, tours):
     body.append("<h2>Earlier runs</h2>" + table("Earlier runs", ["Started", "Tool", "Modules", "Tests"], past))
     if p["name"] == "kemal":
         body.insert(1, '<p><a href="../speed/">How fast it is next to the original</a></p>')
-    return frame(f'{e(p["name"])}: Crystal to iyi', f'What converts and what does not in {e(p["name"])}.', head + "\n".join(body))
+    return frame(f'{e(p["name"])}: Crystal to iyi', said(p), head + "\n".join(body), at=f'{e(p["name"])}/')
 
 
 def rounds(label, unit, found, digits):
@@ -269,7 +306,7 @@ def speed(tours):
         first = next(iter(dicts(dig(kemal(t), "bench", "routes"))), {})
         past.append([when(t), *(cells.get(x, "–") for x in PROGRAM), ratio(dig(first, "crystal", "us", "median"), dig(first, "iyi", "us", "median"))])
     body.append("<h2>Earlier runs</h2><p>iyi / Crystal: above 1× iyi spends more, below 1× it spends less.</p>" + table("Earlier runs", ["Started", *PROGRAM, "Kemal <code>/</code>"], past))
-    return frame("Crystal and iyi, side by side", "The same programs in Crystal and converted to iyi: processor time, memory, build time and size, every round shown.", "\n".join(body))
+    return frame("Crystal and iyi, side by side", "The same programs in Crystal and converted to iyi: processor time, memory, build time and size, every round shown.", "\n".join(body), at="speed/")
 
 
 def write(path, text):
@@ -291,6 +328,9 @@ def publish(results, site):
         write(f'{site}/{p["name"]}/index.html', detail(p, tours))
     write(f"{site}/speed/index.html", speed(tours))
     write(f"{site}/index.html", index(tours))
+    write(f"{site}/sitemap.xml", sitemap(tours[-1]))
+    write(f"{site}/llms.txt", llms(tours[-1]))
+    write(f"{site}/robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: {SITE}sitemap.xml\n")
 
 
 if __name__ == "__main__":
