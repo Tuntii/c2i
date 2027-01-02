@@ -193,7 +193,8 @@ def bench(seconds=2, rounds=5):
 
 
 def programs(rounds=11):
-    """`tur/hiz`: Crystal'de yazılı küçük programlar, araçla çevrilmiş hâlleriyle dönüşümlü.
+    """`tur/hiz`: Crystal'de yazılı küçük programlar, araçla çevrilmiş hâlleriyle dönüşümlü;
+    ikisi gerçek bir shard'ı (radix, toml) kullanır, o da araçla çevrilir.
     Çıktısı farklı olanın süresi yazılmaz. Süre çekirdeğin sayımıdır (`wait4`)."""
     made = []
     for path in sorted(glob.glob(SRC + "/src/*.cr")):
@@ -243,6 +244,8 @@ def programs(rounds=11):
 
 def main():
     shutil.copytree("/arac/tur/hiz" if NAME == "hiz" else f"/src/{NAME}", SRC, symlinks=True)
+    for shard in ("radix", "toml") if NAME == "hiz" else ():
+        shutil.copytree(f"/src/{shard}", f"{SRC}/lib/{shard}", symlinks=True)
     shutil.copytree("/arac", "/w/arac", ignore=shutil.ignore_patterns(".git", "bench", "ornek"))
     since = time.time()
     with ThreadPoolExecutor(2) as pool:

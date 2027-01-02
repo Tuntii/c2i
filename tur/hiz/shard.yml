@@ -1,2 +1,9 @@
 name: hiz
 version: 0.1.0
+
+# proje.py bunları turun kaynaklarından `lib/`e koyar.
+dependencies:
+  radix:
+    github: luislavena/radix
+  toml:
+    github: crystal-community/toml.cr
