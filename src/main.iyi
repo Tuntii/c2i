@@ -415,14 +415,17 @@ def with_programs(text : String, root : String, into : String, given : String, r
 end
 
 # Test modüllerin yanında onarılır, sonra kendi yerine yazılır.
-def mended_test(iyi : String, given : String, name : String, text : String, target : String) : String
+def mended_test(iyi : String, given : String, name : String, text : String, target : String, lessons : Hash(String, String), reset : Bool) : String
   path = File.join(given, name)
   return text if File.exists?(path)
-  save path, text
-  mend_test(iyi, given, name, [] of String)
+  # Sıfırlamayı proje yazacak; yokken her test ilk satırında durur, gerisi onarılmaz.
+  stand = reset && !text.includes?("def before_each") ? "\n\ndef before_each : Nil\nend" : ""
+  save path, text + stand
+  mend_test(iyi, given, name, [] of String, lessons)
   made = source?(path)
   File.delete(path)
   return text unless made.is_a?(String)
+  made = made.chomp("\n").chomp(stand)
   save target, made
   made
 end
@@ -448,6 +451,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?, iy
     modules[path] = text if text.is_a?(String)
   end
   Dir.mkdir_p(into)
+  lessons = {} of String => String
   # Ad çakışırsa klasörü öne yazılır: `middleware/filters_spec.cr`.
   root = folder ? from : File.dirname(from)
   paths.each do |path|
@@ -470,7 +474,7 @@ def carry_specs(from : String, into : String, rules : Rules, given : String?, iy
     text = "@[Unsafe(\"test `uninitialized` ile bir ad ayırıyor, okumadan önce yazıyor\")]\n#{text}" if mask(text).includes?("= uninitialized ")
     text = with_programs(text, root, into, given, rules, known) if given
     save target, text
-    text = mended_test(iyi, given, "#{name}.iyi", text, target) if given
+    text = mended_test(iyi, given, "#{name}.iyi", text, target, lessons, reset) if given
     puts "#{name}.iyi: #{made.tests} test, elle: #{made.left.size}#{made.left.empty? ? "" : " (satır #{made.left.join(", ")})"}"
     puts "  `__DIR__` geçiyor: dosyanın yeri değişti, yolu denetle" if source.includes?("__DIR__")
   end
