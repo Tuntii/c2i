@@ -63,7 +63,7 @@ jobs:
               if l["error"]: print("MODUL", l["name"], l["error"].replace("\n", " ")[:1500])
           P
       - if: always()
-        run: docker cp m:/w/cikti "$RUNNER_TEMP/cikti" && docker cp m:/w/testler "$RUNNER_TEMP/testler" && rm -rf "$RUNNER_TEMP"/cikti/lib && tar -C "$RUNNER_TEMP" -czf out.tgz --exclude=.paket cikti testler
+        run: docker cp m:/w/cikti - > cikti.tar && docker cp m:/w/testler - > testler.tar && tar -czf out.tgz cikti.tar testler.tar
       - if: always()
         uses: actions/upload-artifact@v4
         with:

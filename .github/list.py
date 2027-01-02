@@ -1,6 +1,6 @@
 import json
-ONLY = ["crystal-db", "color"]
-SIDES = {"after": "8540efd95e1fed619d7b0b0f1f7c96490f91ada9"}
+ONLY = ["crystal-db"]
+SIDES = {"after": "91cc1814fdfe34c591a7e800f3f5dabf62170f7f"}
 rows = []
 for line in open("site/projects.txt", encoding="utf8"):
     if line.strip() and not line.startswith("#"):
