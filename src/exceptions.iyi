@@ -375,9 +375,10 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
         end
       end
       # `begin a, b = x ensure .. end`: bütün iş o atamaysa adlar yine dışarıya çıkar.
-      if opener == "begin" && !body.empty? && (several = SEVERAL.match(body[0])) && body_codes[1..-1].all? { |code| code.strip.empty? || indent(code) > depth + 2 }
+      first = body_codes.index { |code| !code.strip.empty? } || body.size
+      if opener == "begin" && first < body.size && (several = SEVERAL.match(body[first])) && body_codes[first + 1..-1].all? { |code| code.strip.empty? || indent(code) > depth + 2 }
         made[-1] = "#{pad}#{several[1]} = begin"
-        body[0] = "#{pad}  #{several[2]}"
+        body[first] = "#{pad}  #{several[2]}"
       end
       made << "#{pad}  rescued#{number} = attempt do"
       body.each { |line| made << (line.strip.empty? ? line : "  #{line}") }

@@ -33,14 +33,13 @@ pub def parted(text : String, sources : Hash(String, String)) : Parted
     if part = PART.match(line)
       file = part[1].gsub("\\", "/")
     elsif head = HEAD.match(codes[index])
-      key = "#{head[1]}#{shape(head[2]? || "")}"
-      if first = seen[key]?
-        next if first == file
+      keys = shapes(head[2]? || "").map { |one| "#{head[1]}#{one}" }
+      if taken = keys.find { |key| seen.has_key?(key) && seen[key] != file }
         list = moved[file]? || [] of String
         list << head[1] unless list.includes?(head[1])
         moved[file] = list
       else
-        seen[key] = file
+        keys.each { |key| seen[key] = file }
       end
     end
   end
@@ -74,6 +73,13 @@ pub def parted(text : String, sources : Hash(String, String)) : Parted
     line
   end
   Parted.new(body.join("\n"), renamed)
+end
+
+# İlk parametresi `A | B` olan def iki imzayı da tutar: `parse(a : A)` onu ezer.
+def shapes(params : String) : Array(String)
+  whole = shape(params)
+  first = whole[1...-1].partition(",")
+  first[0].split(" | ").map { |type| "(#{type}#{first[1]}#{first[2]})" }
 end
 
 # Parametre adları atılmış imza: `(a : String, **o)` -> `(String,**)`.

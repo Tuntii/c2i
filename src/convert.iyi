@@ -264,6 +264,36 @@ pub def named(text : String) : String
   text.gsub(NAMED, "\\1.class_name}")
 end
 
+OPENED = Regex.new("^(\\s*)getter[( ]([a-z_][A-Za-z0-9_]*)\\)? (?:\\{|do)\\s*$")
+FILLED = Regex.new("^\\s*([\\]}]) of (.+?)\\s*$")
+
+# `getter(x) { [...] of T }`: iyi bloktan tip çıkarmaz, tipli def olur.
+pub def typed_lazy(text : String) : String
+  lines = text.split("\n")
+  made = [] of String
+  ending = -1
+  lines.each_with_index do |line, index|
+    if index == ending
+      made << line.sub("}", "end")
+      next
+    end
+    if found = OPENED.match(line)
+      stop = index + 1
+      while stop < lines.size && !["#{found[1]}}", "#{found[1]}end"].includes?(lines[stop].rstrip)
+        stop += 1
+      end
+      if stop < lines.size && (filled = FILLED.match(lines[stop - 1]))
+        type = filled[1] == "]" ? "Array(#{filled[2]})" : "Hash(#{filled[2].sub(" => ", ", ")})"
+        made << memo(found[1], found[2], type, nil)
+        ending = stop
+        next
+      end
+    end
+    made << line
+  end
+  made.join("\n")
+end
+
 TEMPLATE = Regex.new("(^|[^A-Za-z0-9_:])Eiy\\.embed\\b")
 
 # `x.is_a?(Nil) ? y : x`: bloğun içinden de yazılan `x`in tipi iyi'de daralmaz, bir ada alınır.
@@ -285,7 +315,7 @@ end
 
 # Bir modülün metni: çağrı adları, otomatik kurallar, türler ve import'ları.
 pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Names) : Tuple(String, Int32)
-  text = named(kept_nil(jsoned(listed(matched(grouped(text))))))
+  text = typed_lazy(named(kept_nil(jsoned(listed(matched(grouped(text)))))))
   known = rules.types.dup
   packages.each do |package|
     next if package.modules.any? { |name| text.includes?("module #{name}\n") }

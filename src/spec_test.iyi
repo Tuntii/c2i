@@ -2,7 +2,7 @@ module spec_test
 
 import rules::{Rules, DEFAULT}
 import packages::{Names}
-import spec::{reborn, spec, hooked, unheld}
+import spec::{reborn, spec, hooked, unheld, expectation}
 
 def written(source : String, reset : Bool = false) : String
   rules = Rules.new
@@ -129,4 +129,9 @@ end
 test "an expected error is not the value of the block around it" do
   assert_eq(["tx do", "  raised(E) do", "    a", "  end", "  nil", "end", "raised(E) { b }"], unheld(["tx do", "  raised(E) do", "    a", "  end", "end", "raised(E) { b }"]))
   assert_eq(["tx do", "  raised(E) { a }", "  nil", "end"], unheld(["tx do", "  raised(E) { a }", "end"]))
+end
+
+test "an expectation that gives its value back" do
+  assert_eq("  a = (b.c).not_nil", expectation("  a = b.c.should_not be_nil"))
+  assert_eq("a = (b).as(Int32)", expectation("a = b.should be_a(Int32)"))
 end

@@ -4,7 +4,7 @@ import std/file::{File}
 import mask::{source?}
 import rules::{Rules, DEFAULT}
 import packages::{Names}
-import convert::{decided, jsoned, loosened, rewrite, unrolled, widened, kept_nil, named}
+import convert::{decided, jsoned, loosened, rewrite, unrolled, widened, kept_nil, named, typed_lazy}
 
 def converted(text : String, extra : String = "") : String
   rules = Rules.new
@@ -178,4 +178,11 @@ test "a template opened in a macro names its library in full" do
   rules = Rules.new
   rules.add(DEFAULT)
   assert_includes(rewrite("module a\n\nECR.embed {{ file }}, io", rules)[0], "\n::Std::Eiy::Eiy.embed {{ file }}, io")
+end
+
+test "a lazy getter's collection becomes a typed def" do
+  made = typed_lazy("  getter(a) {\n    [\n      b,\n    ] of String -> String?\n  }")
+  assert_includes(made, "  def a : Array(String -> String?)\n    @a ||= make_a\n  end")
+  assert(made.ends_with?("private def make_a : Array(String -> String?)\n    [\n      b,\n    ] of String -> String?\n  end"))
+  assert_eq("getter(a) {\n  b\n}", typed_lazy("getter(a) {\n  b\n}"))
 end

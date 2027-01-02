@@ -293,11 +293,17 @@ def level(line : String) : Int32
 end
 
 NOTED = Regex.new("^([a-z_]+\\(.*\\)), \"[^\"]*\"$")
+CHECKED = Regex.new("^(\\s*[a-z_][A-Za-z0-9_]* = )(.+)\\.should(?:_not be_nil| be_a\\((.+)\\))\\s*$")
 PLACE = Regex.new(",\\s*file:\\s*[^ ,]+,\\s*line:\\s*[^ ,]+\\s*$")
 
 # `X.should eq(Y)` -> `assert_eq(Y, X)`. Satıra sığmayan beklentide nil.
-def expectation(line : String) : String?
+pub def expectation(line : String) : String?
   masked = mask(line)
+  # `x = y.should_not be_nil`: beklenti nil olmayan değeri verir.
+  if (checked = CHECKED.match(masked)) && balanced?(checked[2])
+    value = line[checked[1].size, checked[2].size]
+    return checked[3]? ? "#{checked[1]}(#{value}).as(#{checked[3]})" : "#{checked[1]}(#{value}).not_nil"
+  end
   found = SHOULD.match(masked)
   return nil unless found
   # Yardımcının ilettiği yer bilgisi: `should eq(x), file: file, line: line`.
