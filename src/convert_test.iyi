@@ -170,7 +170,7 @@ test "a written value turned to JSON" do
 end
 
 test "a class named in text, and a choice that no longer narrows" do
-  assert_eq("\"no \#{self.class_name} for \#{x}\"", named("\"no \#{self.class} for \#{x}\""))
+  assert_eq("\"no \#{Compat::Crystal.name_of(self.class)} for \#{x}\"", named("\"no \#{self.class} for \#{x}\""))
   assert_eq("  @a = (kept = %var{key}).is_a?(Nil) ? {{value[:default]}} : kept", kept_nil("  @a = %var{key}.is_a?(Nil) ? {{value[:default]}} : %var{key}"))
   assert_eq("a.is_a?(Nil) ? 1 : b", kept_nil("a.is_a?(Nil) ? 1 : b"))
 end

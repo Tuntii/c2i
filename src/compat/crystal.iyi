@@ -36,7 +36,7 @@ pub trait Chained
 
   # `x.class.to_s`: testin modülü Crystal'de yoktur, tür adında da görünmez.
   def class_name : String
-    self.class.to_s.gsub(/\b[A-Z][A-Za-z0-9]*Test::/, "")
+    Compat::Crystal.name_of(self.class)
   end
 
   def tap(&) : self
@@ -805,6 +805,11 @@ pub class LogLines
     end
     nil
   end
+end
+
+# Tür adı, `self`in metodu çağrılmadan.
+pub def name_of(type : T.class) : String forall T
+  type.to_s.gsub(/\b[A-Z][A-Za-z0-9]*Test::/, "")
 end
 
 # `Log.capture(kaynak) { |logs| ... }`

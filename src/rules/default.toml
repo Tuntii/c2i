@@ -332,6 +332,13 @@ why = "iyi çağrı yığınını vermez, liste boş gelir"
 replace = "$1Compat::Crystal.caller$2"
 
 [[rule]]
+id = "own-class-name"
+kind = "auto"
+match = '\bself\.class\.(?:name|to_s)\b'
+why = "`initialize` içinde `self`in metodu çağrılırsa alanlar nil olabilir sayılır"
+replace = "Compat::Crystal.name_of(self.class)"
+
+[[rule]]
 id = "class-name"
 kind = "auto"
 match = '\.class\.(?:name|to_s)\b'

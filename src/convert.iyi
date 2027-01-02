@@ -261,7 +261,7 @@ EITHER = Regex.new("^(.*?)(%?[a-z_][A-Za-z0-9_]*(?:\\{[a-z_.]+\\})?)\\.is_a\\?\\
 
 # Metnin içindeki `#{x.class}` -> `#{x.class_name}`.
 pub def named(text : String) : String
-  text.gsub(NAMED, "\\1.class_name}")
+  text.gsub("\#{self.class}", "\#{Compat::Crystal.name_of(self.class)}").gsub(NAMED, "\\1.class_name}")
 end
 
 OPENED = Regex.new("^(\\s*)getter[( ]([a-z_][A-Za-z0-9_]*)\\)? (?:\\{|do)\\s*$")

@@ -325,3 +325,19 @@ end
 test "must_find is Crystal's find!" do
   assert_eq("b2", ["a1", "b2"].must_find(&.starts_with?("b")))
 end
+
+class NamedEarly
+  @a : Int32
+
+  def initialize(given : Int32?)
+    raise Compat::Crystal.name_of(self.class) unless given
+    @a = given
+  end
+
+  getter a : Int32
+end
+
+test "a class's name inside initialize leaves its fields certain" do
+  assert_eq(1, NamedEarly.new(1).a + 0)
+  assert_eq("NamedEarly", NamedEarly.new(1).class_name)
+end
