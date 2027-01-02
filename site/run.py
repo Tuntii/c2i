@@ -50,7 +50,7 @@ def measure(name, repo, tag, sha, rules):
                          capture_output=True, text=True, timeout=300)
     if got.returncode:
         return {**row, "status": "failed", "errors": [["fetch", (got.stdout + got.stderr).strip()[-300:]]]}
-    return {**boxed(name, rules, 3600 if name == "kemal" else 1800), **row}
+    return {**boxed(name, rules, 3600), **row}
 
 
 def boxed(name, rules, seconds):
