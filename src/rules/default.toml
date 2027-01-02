@@ -333,9 +333,9 @@ replace = "$1Compat::Crystal.caller$2"
 [[rule]]
 id = "class-name"
 kind = "auto"
-match = '\.class\.name\b'
-why = "iyi'de sınıfın adını `to_s` verir"
-replace = ".class.to_s"
+match = '\.class\.(?:name|to_s)\b'
+why = "iyi'de tür adı dosyanın modülünü de taşır"
+replace = ".class_name"
 
 [[rule]]
 id = "io-copy"

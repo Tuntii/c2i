@@ -2,7 +2,7 @@
 # Çevrilemeyen beklenti olduğu gibi kalır ve sayılır; derleyici de durdurur.
 module spec
 
-import shapes::{classed}
+import shapes::{classed, equality}
 import std/text
 import std/regex::{Regex}
 import mask::{mask}
@@ -64,6 +64,32 @@ def grouping(rows : Array(String)) : Array(String)
     lines[at + 1...stop].each { |line| made << (line.empty? ? line : "  #{line.gsub(SPAWNED, "\\1tasks.spawn\\2")}") }
     made << "#{found[1]}  end" << lines[stop]
     at = stop + 1
+  end
+  made
+end
+
+HELD = Regex.new("^(\\s+)raised\\(.*(?:\\bdo|\\})\\s*$")
+
+# Bloğun son sözü `raised(...)` ise yakalanan hata bloğun değeri olur, saran `attempt` onu fırlatılmış sanır.
+pub def unheld(rows : Array(String)) : Array(String)
+  lines = rows.join("\n").split("\n")
+  made = [] of String
+  lines.each_with_index do |line, at|
+    made << line
+    ends = HELD.match(line)
+    next unless line.rstrip.ends_with?("end") || ends
+    pad = line[0, line.size - line.lstrip.size]
+    if line.strip == "end"
+      top = at - 1
+      while top >= 0 && (lines[top].strip.empty? || lines[top].size - lines[top].lstrip.size > pad.size)
+        top -= 1
+      end
+      next unless top >= 0 && lines[top].rstrip.ends_with?(" do") && HELD === lines[top]
+    elsif line.rstrip.ends_with?(" do")
+      next
+    end
+    after = lines[at + 1]?
+    made << "#{pad}nil" if after && after.strip == "end" && !pad.empty?
   end
   made
 end
@@ -194,6 +220,10 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "#{" " * (margin + 2)}before_each" if reset
       next
     end
+    if same = equality(line)
+      same.each { |one| body << one }
+      next
+    end
     line = line.sub(UNPAREN, "expect_raises(\\1) \\2")
     if raises = RAISES.match(line)
       # Taklitte hata fırlar, değilse dönüş değeridir.
@@ -224,7 +254,7 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
     line = line.sub(FAILED, "\\1\\2raise\\3") unless source.includes?("def fail")
     body << (expectation(line) || line)
   end
-  joined = shown(grouping(body)).join("\n")
+  joined = shown(unheld(grouping(body))).join("\n")
   joined = exceptions(joined).text if rules.throws?
   written, _ = rewrite(joined, rules, packages)
   ["attempt", "throw"].each do |name|

@@ -4,7 +4,7 @@ import std/file::{File}
 import mask::{source?}
 import rules::{Rules, DEFAULT}
 import packages::{Names}
-import convert::{decided, jsoned, loosened, rewrite, unrolled, widened}
+import convert::{decided, jsoned, loosened, rewrite, unrolled, widened, kept_nil, named}
 
 def converted(text : String, extra : String = "") : String
   rules = Rules.new
@@ -166,4 +166,10 @@ end
 
 test "a written value turned to JSON" do
   assert_eq("x = json_text({a: \"}\", b: [1]})\nf(json_text([{a: 1}]))\ng(2).to_json", jsoned("x = {a: \"}\", b: [1]}.to_json\nf([{a: 1}].to_json)\ng(2).to_json"))
+end
+
+test "a class named in text, and a choice that no longer narrows" do
+  assert_eq("\"no \#{self.class_name} for \#{x}\"", named("\"no \#{self.class} for \#{x}\""))
+  assert_eq("  @a = (kept = %var{key}).is_a?(Nil) ? {{value[:default]}} : kept", kept_nil("  @a = %var{key}.is_a?(Nil) ? {{value[:default]}} : %var{key}"))
+  assert_eq("a.is_a?(Nil) ? 1 : b", kept_nil("a.is_a?(Nil) ? 1 : b"))
 end

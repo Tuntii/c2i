@@ -120,3 +120,9 @@ test "a marker and a module inside the written body" do
   files = {"db" => "module db\n\npub trait Mark\nend\n\nmodule Ser\n  def a\n  end\n\n  module Loose\n    def b\n    end\n  end\nend"}
   assert_eq("module t\n\nimport db\nclass M\n  impl Db::Mark for self\n  end\n  def a\n  end\n\n  module Loose\n    def b\n    end\n  end\n  def b\n  end\nend", unfolded("module t\nclass M\n  include DB::Mark\n  include DB::Ser\n  include DB::Ser::Loose\nend", files))
 end
+
+test "a yield inside a captured block" do
+  given = "def top(a = \"\", &)\n  go do |c|\n    yield c.as(C)\n  end\nend\nprivate def f(&)\n  top do |c|\n    c.tx do |t|\n      yield t.as(D::T), c\n    end\n  end\nend"
+  wanted = given.sub("f(&)", "f(&block : D::T, C -> _)").sub("yield t.as(D::T), c", "block.call(t.as(D::T), c)")
+  assert_eq(wanted, guesses({"a" => given}, "a", "can't use `yield` inside a proc literal or captured block", 9, 7)[0].text)
+end

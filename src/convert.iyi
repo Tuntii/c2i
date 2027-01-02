@@ -256,6 +256,23 @@ pub def jsoned(text : String) : String
   text
 end
 
+NAMED = Regex.new("(#\\{[^{}]*)\\.class\\}")
+EITHER = Regex.new("^(.*?)(%?[a-z_][A-Za-z0-9_]*(?:\\{[a-z_.]+\\})?)\\.is_a\\?\\(Nil\\) \\? (.+) : (%?[a-z_][A-Za-z0-9_]*(?:\\{[a-z_.]+\\})?)$")
+
+# Metnin içindeki `#{x.class}` -> `#{x.class_name}`.
+pub def named(text : String) : String
+  text.gsub(NAMED, "\\1.class_name}")
+end
+
+# `x.is_a?(Nil) ? y : x`: bloğun içinden de yazılan `x`in tipi iyi'de daralmaz, bir ada alınır.
+pub def kept_nil(text : String) : String
+  return text unless text.includes?(".is_a?(Nil) ?")
+  text.split("\n").map do |line|
+    found = EITHER.match(line)
+    found && found[2] == found[4] ? "#{found[1]}(kept = #{found[2]}).is_a?(Nil) ? #{found[3]} : kept" : line
+  end.join("\n")
+end
+
 LISTED = Regex.new("(^|[^A-Za-z0-9_:.])((?:U?Int|Float)(?:8|16|32|64|128))\\[([^\\[\\]]*,[^\\[\\]]*)\\]")
 
 # `UInt8[1, 2]` -> `([1, 2] of UInt8)`; `UInt8[16]` tiptir, kalır.
@@ -266,7 +283,7 @@ end
 
 # Bir modülün metni: çağrı adları, otomatik kurallar, türler ve import'ları.
 pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Names) : Tuple(String, Int32)
-  text = jsoned(listed(matched(grouped(text))))
+  text = named(kept_nil(jsoned(listed(matched(grouped(text))))))
   known = rules.types.dup
   packages.each do |package|
     next if package.modules.any? { |name| text.includes?("module #{name}\n") }

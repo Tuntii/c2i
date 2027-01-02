@@ -23,7 +23,7 @@ SETTER  = Regex.new("^(\\s*)setter\\s+([a-z_][a-z0-9_]*)\\s*:\\s*(.+?)\\s*$")
 SURE    = Regex.new("^(\\s*)(private )?(getter|property)!\\s+@?([a-z_][a-z0-9_]*)(?:\\s*:\\s*(.+?))?\\s*$")
 HASHED  = Regex.new("^(\\s*)def_hash\\s+(.+?)\\s*$")
 HANDED  = Regex.new("^(\\s*)(private )?delegate\\s+(.+?),\\s*to:\\s*(.+?)\\s*$")
-EQUAL   = Regex.new("^(\\s*)def_equals_and_hash\\s+(.+?)\\s*$")
+EQUAL   = Regex.new("^(\\s*)def_equals(?:_and_hash)?\\s+(.+?)\\s*$")
 # `migrate --annotate` parametreye testte gördüğü tek tipi yazar; kaynak her `IO`yu alıyordu.
 SEEN    = Regex.new("([(,]\\s*[a-z_][A-Za-z0-9_]* : )::(?:String::Builder|IO::Memory)([,)])")
 SUNK    = Regex.new("(\\)) : \\(?(?:::[A-Za-z:]+ \\| )*::(?:String::Builder|IO::Memory)(?: \\| ::Nil)?\\)?$")
@@ -33,6 +33,19 @@ SPLIT   = Regex.new("\\(((?:[^(){}]|\\{\\{[^}]*\\}\\})*)(\\{% (?:if|unless) [^%]
 CLASSED = Regex.new("^(\\s*)class_(getter|property) ([a-z_][a-z0-9_]*) : ([^={]+?)( = .+)?$")
 SHARED  = Regex.new("^class_getter[ (]([a-z_][a-z0-9_]*)\\)?\\s*(?::\\s*[^{]+)?\\{\\s*(([A-Z][A-Za-z0-9_:]*)\\.new.*?)\\s*\\}\\s*$")
 VERSION = Regex.new("\\{\\{\\s*`shards version[^`]*`[^}]*\\}\\}")
+
+# `def_equals a, b` satırının yazılmış hâli. nil: o satır değil.
+pub def equality(line : String) : Array(String)?
+  found = EQUAL.match(line)
+  found ? equality(found[1], found[2]) : nil
+end
+
+def equality(pad : String, names : String) : Array(String)
+  fields = names.split(",").map(&.strip)
+  same = fields.map { |field| "#{field} == other.#{field}" }.join(" && ")
+  ["#{pad}def ==(other : self) : Bool", "#{pad}  #{same}", "#{pad}end", "",
+   "#{pad}def hash : Int32", "#{pad}  {#{fields.join(", ")}}.hash", "#{pad}end"]
+end
 
 struct Type
   getter depth : Int32
@@ -184,11 +197,7 @@ pub def shapes(text : String, version : String) : String
       next
     end
     if (equal = EQUAL.match(code)) && !open.empty?
-      pad = equal[1]
-      fields = equal[2].split(",").map(&.strip)
-      same = fields.map { |field| "#{field} == other.#{field}" }.join(" && ")
-      body << "#{pad}def ==(other : self) : Bool" << "#{pad}  #{same}" << "#{pad}end" << ""
-      body << "#{pad}def hash : Int32" << "#{pad}  {#{fields.join(", ")}}.hash" << "#{pad}end"
+      equality(equal[1], equal[2]).each { |one| body << one }
       next
     end
     if (sure = SURE.match(code)) && !open.empty?

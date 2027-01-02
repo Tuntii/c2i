@@ -34,6 +34,11 @@ pub trait Chained
     self
   end
 
+  # `x.class.to_s`: testin modülü Crystal'de yoktur, tür adında da görünmez.
+  def class_name : String
+    self.class.to_s.gsub(/\b[A-Z][A-Za-z0-9]*Test::/, "")
+  end
+
   def tap(&) : self
     yield self
     self
