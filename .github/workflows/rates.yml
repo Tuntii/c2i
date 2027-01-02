@@ -47,7 +47,7 @@ jobs:
           NAME: ${{ matrix.row.name }}
           RULES: ${{ matrix.row.rules }}
         run: |
-          timeout 3600 docker run --name m --init --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g --cpus 4 --network none \
+          timeout 3600 docker run --name olcum --init --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g --cpus 4 --network none \
             -v "$RUNNER_TEMP/src:/src:ro" -v "$PWD:/arac:ro" iyi-tur:0.22.0 python3 /arac/site/project.py "$NAME" $RULES > out.txt || true
           python3 - <<'P'
           import json
@@ -63,7 +63,7 @@ jobs:
               if l["error"]: print("MODUL", l["name"], l["error"].replace("\n", " ")[:1500])
           P
       - if: always()
-        run: docker cp m:/w/cikti - > cikti.tar && docker cp m:/w/testler - > testler.tar && tar -czf out.tgz cikti.tar testler.tar
+        run: docker cp olcum:/w/cikti - > cikti.tar && docker cp olcum:/w/testler - > testler.tar && tar -czf out.tgz cikti.tar testler.tar
       - if: always()
         uses: actions/upload-artifact@v4
         with:
