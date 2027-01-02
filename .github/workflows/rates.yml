@@ -1,0 +1,64 @@
+# Measures the listed projects with two versions of the tool, the way the site does.
+# Lives on this branch only.
+name: rates
+on:
+  push:
+    branches: [rates]
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    outputs:
+      rows: ${{ steps.make.outputs.rows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: make
+        run: python3 .github/list.py >> "$GITHUB_OUTPUT"
+  one:
+    needs: list
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJSON(needs.list.outputs.rows) }}
+    name: ${{ matrix.row.name }} ${{ matrix.row.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.row.tool }}
+      - run: docker build -q -t iyi-tur:0.22.0 - < site/Dockerfile
+      - name: Fetch
+        env:
+          NAME: ${{ matrix.row.name }}
+          REPO: ${{ matrix.row.repo }}
+          SHA: ${{ matrix.row.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/src" && chmod 777 "$RUNNER_TEMP/src"
+          docker run --rm -v "$RUNNER_TEMP/src:/src" iyi-tur:0.22.0 bash -c 'set -e; d=/src/$1; git init -q $d; cd $d
+            git fetch -q --depth 1 https://github.com/$2 $3; git checkout -q FETCH_HEAD; rm -rf .git
+            shards install --skip-postinstall --skip-executables --without-development >/dev/null' al "$NAME" "$REPO" "$SHA"
+      - name: Measure
+        env:
+          NAME: ${{ matrix.row.name }}
+          RULES: ${{ matrix.row.rules }}
+        run: |
+          timeout 3600 docker run --rm --init --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 5g --cpus 4 --network none \
+            -v "$RUNNER_TEMP/src:/src:ro" -v "$PWD:/arac:ro" iyi-tur:0.22.0 python3 /arac/site/project.py "$NAME" $RULES > out.txt || true
+          python3 - <<'P'
+          import json
+          k = {}
+          for line in open("out.txt", encoding="utf8", errors="replace"):
+              try: k = json.loads(line)
+              except ValueError: pass
+          print("SONUC", json.dumps({a: k.get(a) for a in ("name", "status", "modules", "compiled", "tests", "passed", "failed", "smoke", "manual", "steps", "seconds", "errors")}, ensure_ascii=False))
+          for f in k.get("files", []):
+              print("DOSYA", f["name"], f["tests"], f["passed"], f["failed"], f["said"].replace("\n", " ")[:1500] if f["passed"] < f["tests"] else "")
+              for a, b in f["dropped"][:40]: print("   DUSEN", a, "::", b)
+          for l in k.get("listed", []):
+              if l["error"]: print("MODUL", l["name"], l["error"].replace("\n", " ")[:1500])
+          P
