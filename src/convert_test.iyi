@@ -199,3 +199,10 @@ test "a possessive count gives back" do
   assert_eq("A = /a{0,1}:{2}b+/", giving_back("A = /a{0,1}+:{2}+b+/"))
   assert_eq("x = {1}+y", giving_back("x = {1}+y"))
 end
+
+test "a type's name in a macro drops the test's module as class_name does" do
+  rules = Rules.new
+  rules.add(DEFAULT)
+  cut = ".stringify.gsub(/\\b[A-Z][A-Za-z0-9]*Test::/, \"\")"
+  assert_includes(rewrite("module a\n\nmacro told\n  add({{ @type.stringify }}, {{ @type.name.stringify }})\nend", rules)[0], "add({{ @type#{cut} }}, {{ @type.name#{cut} }})")
+end

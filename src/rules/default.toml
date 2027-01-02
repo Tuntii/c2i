@@ -338,6 +338,13 @@ why = "iyi'de tür adı dosyanın modülünü de taşır"
 replace = ".class_name"
 
 [[rule]]
+id = "type-name"
+kind = "auto"
+match = '@type((?:\.name)?(?:\.id)?)\.stringify\b'
+why = "makrodaki tür adı da `class_name` ile aynı yazılmalı"
+replace = '@type$1.stringify.gsub(/\b[A-Z][A-Za-z0-9]*Test::/, "")'
+
+[[rule]]
 id = "io-copy"
 kind = "auto"
 match = '\bIO\.copy\b'
