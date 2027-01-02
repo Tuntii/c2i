@@ -65,7 +65,7 @@ test "converted Kemal streams and talks over websockets" do
       sleep(5)
     end
     address = server.addresses[0]
-    port = address.split(":").last.to_i
+    port = address.port
 
     # Parça parça gelir: ilk olay okunduğunda üçüncüsü daha yazılmamıştır.
     client = IyiSocket.connect("127.0.0.1", port)

@@ -68,6 +68,7 @@
 "sort" = "sorted"
 "byte_slice" = "byte_part"
 "match!" = "must_match"
+"find!" = "must_find"
 
 # `include X` satırı, sınıfın üst sınıfı olur (sınıfın başka üst sınıfı yoksa).
 [bases]

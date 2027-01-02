@@ -321,3 +321,7 @@ end
 test "a pattern replaced with a character" do
   assert_eq("a.b.", "a1b2".gsub(/[0-9]/, '.'))
 end
+
+test "must_find is Crystal's find!" do
+  assert_eq("b2", ["a1", "b2"].must_find(&.starts_with?("b")))
+end
