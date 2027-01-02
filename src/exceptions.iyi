@@ -17,12 +17,14 @@ CALLED  = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise\\([A-Z@:]")
 TEXT    = Regex.new("(^|[^A-Za-z0-9_.:@\"'])raise(\\s+)\"")
 TRAILER = Regex.new("^(\\s*)(?:(@?[a-z_][A-Za-z0-9_]*)\\s*=\\s*)?(.+?)\\s+rescue\\s+(.+?)\\s*$")
 LEAVES  = Regex.new("^(?:return|next|break|raise|throw)\\b")
-DEF     = Regex.new("^\\s*(?:pub\\s+|private\\s+|protected\\s+)*def\\s+([a-z_][A-Za-z0-9_]*[?!]?)(?:\\((.*)\\))?(\\s*:\\s*.+?)?\\s*$")
+DEF     = Regex.new("^\\s*(?:pub\\s+|private\\s+|protected\\s+)*def\\s+(?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)(?:\\((.*)\\))?(\\s*:\\s*.+?)?\\s*$")
 PARAM   = Regex.new("^([a-z_][A-Za-z0-9_]*)\\s*(?::[^=]*)?(?:=.*)?$")
 RETURN  = Regex.new("(^|[^A-Za-z0-9_.:@])return\\b")
 OPENS   = Regex.new("(?:\\bdo(?:\\s*\\|[^|]*\\|)?|\\{(?:\\s*\\|[^|]*\\|)?)\\s*$")
 DO      = Regex.new("\\bdo(?:\\s*\\|[^|]*\\|)?$")
 BARRED  = Regex.new("(^|[^A-Za-z0-9_.:@])(?:yield|super|previous_def)\\b")
+QUIET   = Regex.new("^\\s*[a-z_][A-Za-z0-9_]*\\s*=\\s*(?:(?:::)?[A-Z][A-Za-z0-9_:]*\\.new|\\[\\] of [A-Z][A-Za-z0-9_:]*|nil|true|false|[0-9]+|\"[^\"#]*\")\\s*$")
+SEVERAL = Regex.new("^\\s*([a-z_][A-Za-z0-9_]*(?:, [a-z_][A-Za-z0-9_]*)+) = (.+)$")
 LOOPS   = Regex.new("^\\s*(?:next|break)\\b")
 
 # İyi'nin kendi kütüphanesinin panic'i de yakalansın diye `Foreign` eklenen türler.
@@ -254,6 +256,7 @@ end
 
 # `top`..`bottom` bir def'in son işi mi.
 def ends_def?(codes : Array(String), top : Int32, bottom : Int32, depth : Int32) : Bool
+  return false if depth < 2
   below = bottom + 1
   while below < codes.size && codes[below].strip.empty?
     below += 1
@@ -371,6 +374,12 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
           body = body.map { |line| (own = BORN.match(mask(line))) && own[1] == given[1] ? "#{pad}  #{line.partition("=")[2].strip}" : line }
         end
       end
+      # `begin a, b = x ensure .. end`: bütün iş o atamaysa adlar yine dışarıya çıkar.
+      first = body_codes.index { |code| !code.strip.empty? } || body.size
+      if opener == "begin" && first < body.size && (several = SEVERAL.match(body[first])) && body_codes[first + 1..-1].all? { |code| code.strip.empty? || indent(code) > depth + 2 }
+        made[-1] = "#{pad}#{several[1]} = begin"
+        body[first] = "#{pad}  #{several[2]}"
+      end
       made << "#{pad}  rescued#{number} = attempt do"
       body.each { |line| made << (line.strip.empty? ? line : "  #{line}") }
       # Testin değeri kullanılmaz; sonda dönen hata nesnesi fırlatılmış sanılmasın.
@@ -412,10 +421,15 @@ def block(lines : Array(String), codes : Array(String), at : Int32, number : Int
   apart = [] of String
   # Gövde bir blok olur: içinde doğan değişkeni `rescue` göremez.
   told = clauses.map { |clause| mask(clause[1].join("\n")) }.join("\n")
+  # Baştaki `x = IO::Memory.new` hata vermez: blokta kalırsa `rescue` onu nil'li görür.
+  while !clauses.empty? && !body.empty? && QUIET === body[0] && indent(body[0]) == depth + 2
+    made << body.shift
+    body_codes.shift
+  end
   born = born_in(body_codes).select { |one| !Regex.new("(^|[^A-Za-z0-9_.:@])#{one}\\b(?:[^:=]|$)").match(told).nil? && !known?(codes, top, opening, one) }
   if (leaves && nested_return?(body_codes)) || barred
     # Blokta `return`, `yield` ve `super` yazılamaz; gövde kendi def'ine çıkar.
-    return nil if barred || !whole || !born.empty?
+    return nil if barred || !whole || !born.empty? || codes[top].includes?("def self.")
     called = whole[1]
     given = [] of String
     params = whole[2]? || ""

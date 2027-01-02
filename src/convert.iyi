@@ -3,7 +3,7 @@
 # çevirir ve kalanı derleyiciye sorar.
 module convert
 
-import groups::{grouped}
+import groups::{grouped, matched}
 import extend::{carried}
 import std/text
 import std/regex::{Regex}
@@ -228,9 +228,124 @@ pub def braces(text : String) : String
   text
 end
 
+WRITTEN = Regex.new("([}\\])])\\.to_json(\\s*$|\\s*[),\\n])")
+OPENERS = {'}' => '{', ']' => '[', ')' => '('}
+
+# `{ad: x}.to_json` -> `json_text({ad: x})`: iyi adlandırılmış demeti JSON'a yazmaz.
+# Yalnız yazılı değer; `f(x).to_json`da nesnenin kendi `to_json`ı olabilir.
+pub def jsoned(text : String) : String
+  at = 0
+  while found = WRITTEN.match(code = mask(text), at)
+    stop = found.begin
+    at = found.end
+    break if at > code.size
+    from = stop
+    depth = 0
+    while from >= 0
+      depth += 1 if "}])".includes?(code[from].to_s)
+      depth -= 1 if "{[(".includes?(code[from].to_s)
+      break if depth == 0
+      from -= 1
+    end
+    before = from > 0 ? code[from - 1] : ' '
+    next if from < 0 || code[from] != OPENERS[code[stop]] || !" (,\n".includes?(before.to_s) || code[0...from].rstrip.ends_with?(")")
+    text = "#{text[0...from]}json_text(#{text[from..stop]})#{text[stop + 9..-1]}"
+    at = stop
+    break if at >= text.bytesize
+  end
+  text
+end
+
+NAMED = Regex.new("(#\\{[^{}]*)\\.class\\}")
+EITHER = Regex.new("^(.*?)(%?[a-z_][A-Za-z0-9_]*(?:\\{[a-z_.]+\\})?)\\.is_a\\?\\(Nil\\) \\? (.+) : (%?[a-z_][A-Za-z0-9_]*(?:\\{[a-z_.]+\\})?)$")
+
+# Metnin içindeki `#{x.class}` -> `#{x.class_name}`.
+pub def named(text : String) : String
+  text.gsub("\#{self.class}", "\#{Compat::Crystal.name_of(self.class)}").gsub(NAMED, "\\1.class_name}")
+end
+
+OPENED = Regex.new("^(\\s*)getter[( ]([a-z_][A-Za-z0-9_]*)\\)? (?:\\{|do)\\s*$")
+FILLED = Regex.new("^\\s*([\\]}]) of (.+?)\\s*$")
+
+# `getter(x) { [...] of T }`: iyi bloktan tip çıkarmaz, tipli def olur.
+pub def typed_lazy(text : String) : String
+  lines = text.split("\n")
+  made = [] of String
+  ending = -1
+  lines.each_with_index do |line, index|
+    if index == ending
+      made << line.sub("}", "end")
+      next
+    end
+    if found = OPENED.match(line)
+      stop = index + 1
+      while stop < lines.size && !["#{found[1]}}", "#{found[1]}end"].includes?(lines[stop].rstrip)
+        stop += 1
+      end
+      if stop < lines.size && (filled = FILLED.match(lines[stop - 1]))
+        type = filled[1] == "]" ? "Array(#{filled[2]})" : "Hash(#{filled[2].sub(" => ", ", ")})"
+        made << memo(found[1], found[2], type, nil)
+        ending = stop
+        next
+      end
+    end
+    made << line
+  end
+  made.join("\n")
+end
+
+# iyi'nin regex'i emoji sınıfını tanımıyor: PCRE2'nin (Crystal 1.21) `\p{Emoji_Presentation}`ı, aralıklarıyla.
+EMOJI = ["\\x{231A}-\\x{231B}\\x{23E9}-\\x{23EC}\\x{23F0}\\x{23F3}\\x{25FD}-\\x{25FE}\\x{2614}-\\x{2615}\\x{2648}-\\x{2653}\\x{267F}",
+         "\\x{2693}\\x{26A1}\\x{26AA}-\\x{26AB}\\x{26BD}-\\x{26BE}\\x{26C4}-\\x{26C5}\\x{26CE}\\x{26D4}\\x{26EA}\\x{26F2}-\\x{26F3}",
+         "\\x{26F5}\\x{26FA}\\x{26FD}\\x{2705}\\x{270A}-\\x{270B}\\x{2728}\\x{274C}\\x{274E}\\x{2753}-\\x{2755}\\x{2757}",
+         "\\x{2795}-\\x{2797}\\x{27B0}\\x{27BF}\\x{2B1B}-\\x{2B1C}\\x{2B50}\\x{2B55}\\x{1F004}\\x{1F0CF}\\x{1F18E}",
+         "\\x{1F191}-\\x{1F19A}\\x{1F1E6}-\\x{1F1FF}\\x{1F201}\\x{1F21A}\\x{1F22F}\\x{1F232}-\\x{1F236}\\x{1F238}-\\x{1F23A}",
+         "\\x{1F250}-\\x{1F251}\\x{1F300}-\\x{1F320}\\x{1F32D}-\\x{1F335}\\x{1F337}-\\x{1F37C}\\x{1F37E}-\\x{1F393}",
+         "\\x{1F3A0}-\\x{1F3CA}\\x{1F3CF}-\\x{1F3D3}\\x{1F3E0}-\\x{1F3F0}\\x{1F3F4}\\x{1F3F8}-\\x{1F43E}\\x{1F440}",
+         "\\x{1F442}-\\x{1F4FC}\\x{1F4FF}-\\x{1F53D}\\x{1F54B}-\\x{1F54E}\\x{1F550}-\\x{1F567}\\x{1F57A}\\x{1F595}-\\x{1F596}",
+         "\\x{1F5A4}\\x{1F5FB}-\\x{1F64F}\\x{1F680}-\\x{1F6C5}\\x{1F6CC}\\x{1F6D0}-\\x{1F6D2}\\x{1F6D5}-\\x{1F6D7}",
+         "\\x{1F6DD}-\\x{1F6DF}\\x{1F6EB}-\\x{1F6EC}\\x{1F6F4}-\\x{1F6FC}\\x{1F7E0}-\\x{1F7EB}\\x{1F7F0}\\x{1F90C}-\\x{1F93A}",
+         "\\x{1F93C}-\\x{1F945}\\x{1F947}-\\x{1F9FF}\\x{1FA70}-\\x{1FA74}\\x{1FA78}-\\x{1FA7C}\\x{1FA80}-\\x{1FA86}",
+         "\\x{1FA90}-\\x{1FAAC}\\x{1FAB0}-\\x{1FABA}\\x{1FAC0}-\\x{1FAC5}\\x{1FAD0}-\\x{1FAD9}\\x{1FAE0}-\\x{1FAE7}",
+         "\\x{1FAF0}-\\x{1FAF6}"].join("")
+
+# `/a{0,1}+/`: iyi geri dönmeyen sayacı reddeder. Açgözlüsü aynı metinleri, ender olarak fazlasını da bulur.
+KEEPING = Regex.new("^([^#\"]*/[^/]*\\{[0-9]+(?:,[0-9]*)?\\})\\+([^/]*/.*)$")
+
+pub def giving_back(text : String) : String
+  return text unless text.includes?("}+")
+  text.split("\n").map do |line|
+    while found = KEEPING.match(line)
+      line = "#{found[1]}#{found[2]}"
+    end
+    line
+  end.join("\n")
+end
+
+TEMPLATE = Regex.new("(^|[^A-Za-z0-9_:])Eiy\\.embed\\b")
+
+# `x.is_a?(Nil) ? y : x`: bloğun içinden de yazılan `x`in tipi iyi'de daralmaz, bir ada alınır.
+pub def kept_nil(text : String) : String
+  return text unless text.includes?(".is_a?(Nil) ?")
+  text.split("\n").map do |line|
+    found = EITHER.match(line)
+    found && found[2] == found[4] ? "#{found[1]}(kept = #{found[2]}).is_a?(Nil) ? #{found[3]} : kept" : line
+  end.join("\n")
+end
+
+LISTED = Regex.new("(^|[^A-Za-z0-9_:.])((?:U?Int|Float)(?:8|16|32|64|128))\\[([^\\[\\]]*,[^\\[\\]]*)\\]")
+
+# `UInt8[1, 2]` -> `([1, 2] of UInt8)`; `UInt8[16]` tiptir, kalır.
+pub def listed(text : String) : String
+  return text unless LISTED === mask(text)
+  text.split("\n").map { |line| LISTED === mask(line) ? line.gsub(LISTED, "\\1([\\3] of \\2)") : line }.join("\n")
+end
+
 # Bir modülün metni: çağrı adları, otomatik kurallar, türler ve import'ları.
 pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Names) : Tuple(String, Int32)
-  text = grouped(text)
+  text = text.gsub("\\p{Emoji_Presentation}", EMOJI)
+  text = giving_back(text)
+  text = typed_lazy(named(kept_nil(jsoned(listed(matched(grouped(text)))))))
   known = rules.types.dup
   packages.each do |package|
     next if package.modules.any? { |name| text.includes?("module #{name}\n") }
@@ -335,7 +450,8 @@ pub def rewrite(text : String, rules : Rules, packages : Array(Names) = [] of Na
     edits += n
     line, n = types(line, known, imports, own, nested)
     edits += n
-    body << line
+    # Makronun içinde de durur, açıldığı modül `Eiy`yi import etmemiştir.
+    body << line.gsub(TEMPLATE, "\\1::Std::Eiy::Eiy.embed")
   end
   {loosened(widened(unrolled(decided(with_imports(body, imports))))), edits}
 end

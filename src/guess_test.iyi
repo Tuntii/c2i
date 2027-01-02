@@ -43,6 +43,7 @@ end
 test "an ambiguous name is the project's" do
   assert_eq("x = Mine::Options::Options.new", guesses({"a" => "x = Options.new"}, "a", "'Options' is ambiguous here: it is exported by both Compat::Crystal and Mine::Options. Qualify it", 1, 5)[0].text)
   assert_eq(0, guesses({"a" => "x = Options.new"}, "a", "'Options' is ambiguous here: it is exported by both B and Mine. Qualify it", 1, 5).size)
+  assert_eq("Std::Log::Log.setup", guesses({"a" => "Log.setup"}, "a", "'Log' is ambiguous here: it is exported by both Mine and Std::Log. Qualify it", 1, 1)[1].text)
 end
 
 test "a private type in an exported signature opens" do
@@ -103,4 +104,30 @@ test "a block whose type nothing says takes the def's" do
   assert_includes(guesses({"a" => text}, "a", "can't infer block return type, try to cast", 2, 14)[0].text, "    (perform(args)).as(ResultSet)\n")
   longer = text.sub("    perform(args)\n", "    around do\n      perform(args)\n    end\n")
   assert_includes(guesses({"a" => longer}, "a", "can't infer block return type, try to cast", 2, 14)[0].text, "    end.as(ResultSet)\n")
+end
+
+test "the value of an `each` block is thrown away" do
+  given = "args.each_with_index do |arg, index|\n  keep(arg)\nend"
+  assert_eq("args.each_with_index do |arg, index|\n  keep(arg)\n  nil\nend", guesses({"a" => given}, "a", "type must be String, not (Int32 | String)", 1, 6)[0].text)
+  assert_eq(0, guesses({"a" => "args.map do |arg|\n  keep(arg)\nend"}, "a", "type must be String, not Int32", 1, 6).size)
+end
+
+test "a module that touches raw memory says so" do
+  assert_eq("@[Unsafe(\"Crystal'deki aslı da ham belleğe dokunuyor\")]\nmodule a", guesses({"a" => "module a"}, "a", "`x.to_unsafe` answers `Pointer(UInt8)`, and `a` is not marked unsafe", 1, 1)[0].text)
+end
+
+test "a marker and a module inside the written body" do
+  files = {"db" => "module db\n\npub trait Mark\nend\n\nmodule Ser\n  def a\n  end\n\n  module Loose\n    def b\n    end\n  end\nend"}
+  assert_eq("module t\n\nimport db\nclass M\n  impl Db::Mark for self\n  end\n  def a\n  end\n\n  module Loose\n    def b\n    end\n  end\n  def b\n  end\nend", unfolded("module t\nclass M\n  include DB::Mark\n  include DB::Ser\n  include DB::Ser::Loose\nend", files))
+end
+
+test "a yield inside a captured block" do
+  given = "def top(a = \"\", &)\n  go do |c|\n    yield c.as(C)\n  end\nend\nprivate def f(&)\n  top do |c|\n    c.tx do |t|\n      yield t.as(D::T), c\n    end\n  end\nend"
+  wanted = given.sub("f(&)", "f(&block : D::T, C -> _)").sub("yield t.as(D::T), c", "block.call(t.as(D::T), c)")
+  assert_eq(wanted, guesses({"a" => given}, "a", "can't use `yield` inside a proc literal or captured block", 9, 7)[0].text)
+end
+
+test "a key that was just given its type" do
+  said = "expected argument #1 to 'Hash(String, Int32)#[]=' to be String, not (Int32 | String)"
+  assert_eq("  all[now.as(String)] = 1", guesses({"a" => "  all[now] = 1"}, "a", said, 1, 7)[0].text)
 end

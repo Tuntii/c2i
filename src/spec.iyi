@@ -2,7 +2,7 @@
 # Çevrilemeyen beklenti olduğu gibi kalır ve sayılır; derleyici de durdurur.
 module spec
 
-import shapes::{classed}
+import shapes::{classed, equality}
 import std/text
 import std/regex::{Regex}
 import mask::{mask}
@@ -17,7 +17,7 @@ GROUP  = Regex.new("^(\\s*)(?:(?:describe|context)\\s.*\\bdo|module\\s+[A-Z][A-Z
 BARE   = Regex.new("^(\\s*)it \\{ (.+) \\}\\s*$")
 # `it "ad", file, line do`: iyi'de testin yeri verilmez.
 PLACED = Regex.new("\"(?:, (?:file: |line: )?(?:file|line)){1,2} do\\s*$")
-FAILED = Regex.new("^(\\s*)fail([ (])")
+FAILED = Regex.new("(^|\\{|\\bthen|\\|\\||&&)(\\s*)fail([ (])")
 TAKEN  = Regex.new("^include ([A-Z][A-Za-z0-9_]*)\\s*$")
 IT     = Regex.new("^(\\s*)it\\s.*\\bdo\\s*$")
 NEEDS  = Regex.new("^\\s*require\\s+\"(?:\\.\\.?/(?:.*/)?([^/\"]+))?")
@@ -40,14 +40,142 @@ end
 
 KIND = Regex.new("^(?:class|struct) [A-Z]")
 
+SPAWNED = Regex.new("(^|[^A-Za-z0-9_.])spawn(?:\\([^()]*\\))?( do\\b| \\{)")
+OPENING = Regex.new("^( *)test .* do\\s*$")
+
+# `spawn` iyi'de bir `group`un görevidir; testin gövdesi o grup olur ve görevler bitmeden kapanmaz.
+def grouping(rows : Array(String)) : Array(String)
+  lines = rows.join("\n").split("\n")
+  code = mask(lines.join("\n")).split("\n")
+  made = [] of String
+  at = 0
+  while at < lines.size
+    found = OPENING.match(code[at])
+    stop = at + 1
+    while found && stop < lines.size && code[stop].rstrip != "#{found[1]}end"
+      stop += 1
+    end
+    unless found && stop < lines.size && code[at...stop].any? { |line| SPAWNED === line }
+      made << lines[at]
+      at += 1
+      next
+    end
+    made << lines[at] << "#{found[1]}  group do |tasks|"
+    lines[at + 1...stop].each { |line| made << (line.empty? ? line : "  #{line.gsub(SPAWNED, "\\1tasks.spawn\\2")}") }
+    made << "#{found[1]}  end" << lines[stop]
+    at = stop + 1
+  end
+  made
+end
+
+PENDING = Regex.new("^(\\s*)pending\\s.*\\bdo\\s*$")
+HELD = Regex.new("^(\\s+)raised\\(.*(?:\\bdo|\\})\\s*$")
+
+# Bloğun son sözü `raised(...)` ise yakalanan hata bloğun değeri olur, saran `attempt` onu fırlatılmış sanır.
+pub def unheld(rows : Array(String)) : Array(String)
+  lines = rows.join("\n").split("\n")
+  made = [] of String
+  lines.each_with_index do |line, at|
+    made << line
+    ends = HELD.match(line)
+    next unless line.rstrip.ends_with?("end") || ends
+    pad = line[0, line.size - line.lstrip.size]
+    if line.strip == "end"
+      top = at - 1
+      while top >= 0 && (lines[top].strip.empty? || lines[top].size - lines[top].lstrip.size > pad.size)
+        top -= 1
+      end
+      next unless top >= 0 && lines[top].rstrip.ends_with?(" do") && HELD === lines[top]
+    elsif line.rstrip.ends_with?(" do")
+      next
+    end
+    after = lines[at + 1]?
+    made << "#{pad}nil" if after && after.strip == "end" && !pad.empty?
+  end
+  made
+end
+
+REOPENED = Regex.new("^class ((?:[A-Z][A-Za-z0-9_]*::)+([A-Z][A-Za-z0-9_]*))\\s*$")
+
+# Test projenin sınıfını yeniden açıyor: `class TOML::Lexer`. iyi'de tür başka dosyada
+# açılmaz; testin kendi `Lexer`ı ondan türer, test de onu kurar.
+# shortcut: nesneyi proje kuruyorsa eklenen metot onda yok, derleyici o testi söyler.
+pub def reborn(source : String, packages : Array(Names)) : String
+  found = mask(source).split("\n").compact_map { |line| REOPENED.match(line) }
+  found.each do |one|
+    full, name = one[1], one[2]
+    next unless packages.any? { |package| package.types.has_key?(full) } && !source.includes?("class #{name}\n")
+    source = source.gsub(Regex.new("(^|[^A-Za-z0-9_:])#{full}\\b"), "\\1#{name}")
+    first = true
+    source = source.split("\n").map do |line|
+      next line unless first && line.rstrip == "class #{name}"
+      first = false
+      "class #{name} < #{full}"
+    end.join("\n")
+  end
+  source
+end
+
 # Başka modülün makrosu testin sınıfına adıyla erişir, bunun için sınıf `pub` olmalı.
 def shown(lines : Array(String)) : Array(String)
   lines.map { |line| KIND === line ? "pub #{line}" : line.includes?("class_") ? classed(line) : line }
 end
 
+HOOK = Regex.new("^(\\s+)(before|after)_each do\\s*$")
+
+# `describe` içindeki `before_each`/`after_each`in gövdesi o grubun her testine yazılır.
+# shortcut: kalan test `after_each`i koşmaz, panic testi orada bitirir.
+pub def hooked(source : String) : String
+  lines = source.split("\n")
+  loop do
+    code = mask(lines.join("\n")).split("\n")
+    at = code.index { |line| HOOK === line }
+    return lines.join("\n") unless at
+    found = HOOK.match(code[at])
+    return lines.join("\n") unless found
+    pad = found[1]
+    stop = at
+    while stop < code.size && code[stop].rstrip != "#{pad}end"
+      stop += 1
+    end
+    top = at
+    while top >= 0 && !(GROUP === code[top] && code[top].size - code[top].lstrip.size < pad.size)
+      top -= 1
+    end
+    return lines.join("\n") if top < 0 || stop >= code.size
+    edge = "#{" " * (code[top].size - code[top].lstrip.size)}end"
+    body = lines[at + 1...stop].map(&.strip)
+    made = lines[0..top]
+    closing : String? = nil
+    inside = true
+    row = top + 1
+    while row < lines.size
+      inside = false if code[row].rstrip == edge
+      if row >= at && row <= stop
+        row += 1
+        next
+      end
+      if (ending = closing) && code[row].rstrip == ending
+        body.each { |line| made << "#{ending.chomp("end")}  #{line}" }
+        closing = nil
+      end
+      made << lines[row]
+      if inside && (test = IT.match(code[row]))
+        if found[2] == "before"
+          body.each { |line| made << "#{test[1]}  #{line}" }
+        else
+          closing = "#{test[1]}end"
+        end
+      end
+      row += 1
+    end
+    lines = made
+  end
+end
+
 # *reset*: projenin `Spec.before_each`i varsa her testin ilk satırı olur.
 pub def spec(name : String, source : String, rules : Rules, reset : Bool = false, packages : Array(Names) = [] of Names) : Spec
-  text = wired(braces(source))
+  text = wired(braces(reborn(hooked(source), packages)))
   code = mask(text).split("\n")
   body = ["module #{name}", ""]
   open = [] of String
@@ -93,6 +221,14 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "#{" " * (margin + 2)}before_each" if reset
       next
     end
+    # `pending`: Crystal de gövdeyi koşmaz, yalnız derler.
+    if wait = PENDING.match(masked)
+      line = "#{wait[1]}if false # pending"
+    end
+    if same = equality(line)
+      same.each { |one| body << one }
+      next
+    end
     line = line.sub(UNPAREN, "expect_raises(\\1) \\2")
     if raises = RAISES.match(line)
       # Taklitte hata fırlar, değilse dönüş değeridir.
@@ -120,10 +256,10 @@ pub def spec(name : String, source : String, rules : Rules, reset : Bool = false
       body << "#{spread[1]}assert_eq(#{spread[3]}"
       next
     end
-    line = line.sub(FAILED, "\\1raise\\2") unless source.includes?("def fail")
+    line = line.sub(FAILED, "\\1\\2raise\\3") unless source.includes?("def fail")
     body << (expectation(line) || line)
   end
-  joined = shown(body).join("\n")
+  joined = shown(unheld(grouping(body))).join("\n")
   joined = exceptions(joined).text if rules.throws?
   written, _ = rewrite(joined, rules, packages)
   ["attempt", "throw"].each do |name|
@@ -162,11 +298,17 @@ def level(line : String) : Int32
 end
 
 NOTED = Regex.new("^([a-z_]+\\(.*\\)), \"[^\"]*\"$")
+CHECKED = Regex.new("^(\\s*[a-z_][A-Za-z0-9_]* = )(.+)\\.should(?:_not be_nil| be_a\\((.+)\\))\\s*$")
 PLACE = Regex.new(",\\s*file:\\s*[^ ,]+,\\s*line:\\s*[^ ,]+\\s*$")
 
 # `X.should eq(Y)` -> `assert_eq(Y, X)`. Satıra sığmayan beklentide nil.
-def expectation(line : String) : String?
+pub def expectation(line : String) : String?
   masked = mask(line)
+  # `x = y.should_not be_nil`: beklenti nil olmayan değeri verir.
+  if (checked = CHECKED.match(masked)) && balanced?(checked[2])
+    value = line[checked[1].size, checked[2].size]
+    return checked[3]? ? "#{checked[1]}(#{value}).as(#{checked[3]})" : "#{checked[1]}(#{value}).not_nil"
+  end
   found = SHOULD.match(masked)
   return nil unless found
   # Yardımcının ilettiği yer bilgisi: `should eq(x), file: file, line: line`.

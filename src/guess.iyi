@@ -7,6 +7,7 @@ import std/text
 import std/regex::{Regex}
 import mask::{mask}
 import exceptions::{captured}
+import extend::{marked}
 
 pub struct Guess
   getter path : String
@@ -38,6 +39,19 @@ DEFINED   = Regex.new("^\\s*(?:[a-z]+ )*def .* : ([A-Z][A-Za-z0-9_:]*)$")
 LEAVING   = Regex.new("^(\\s*)return (.+)$")
 UNMIXED   = Regex.new("^can't use (?:[A-Za-z0-9_]+::)*([A-Z][A-Za-z0-9_]*) in unions yet")
 OPERAND   = Regex.new("^@?[A-Za-z0-9_.]+")
+
+EACH      = Regex.new("\\.(?:each|reverse_each)(?:_[a-z_]+)?(?:\\([^()]*\\))? do(?: \\|[^|]*\\|)?\\s*$")
+
+# *line*'da açılan `do`nun `end`i, sıfırdan sayılan yeri.
+def closing(lines : Array(String), line : Int32) : Int32?
+  row = lines[line - 1]
+  pad = " " * (row.size - row.lstrip.size)
+  stop = line
+  while stop < lines.size && lines[stop] != "#{pad}end"
+    stop += 1
+  end
+  stop < lines.size ? stop : nil
+end
 
 # `term/color_mode` -> `Term::ColorMode`
 def spoken(path : String) : String
@@ -73,7 +87,21 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
       bare = Regex.new("(^|[^A-Za-z0-9_:\"])#{found[1]}\\b")
       whole = lines.map { |one| Regex.new("^\\s*(#|import |(pub |private |abstract )*(class|struct|enum|module|alias|trait) )") === one ? one : one.gsub(bare, "\\1#{ours[0]}::#{found[1]}") }.join("\n")
       made << Guess.new(name, whole, "`#{found[1]}` projeninki olarak yazıldı") if whole != text
+      # Testin en dışında `Log` kütüphaneninkidir; projeninki tutmazsa o denenir.
+      if library = [found[2], found[3]].find { |one| one.starts_with?("Std::") }
+        row = row.gsub(bare, "\\1#{library}::#{found[1]}")
+        made << Guess.new(name, with_line(text, line, row), "`#{found[1]}` kütüphaneninki olarak yazıldı")
+        row = lines[line - 1]
+      end
     end
+  end
+  if message.starts_with?("can't use `yield` inside a proc literal or captured block") && (whole = handed(text, line))
+    made << Guess.new(name, whole, "`yield`, bloğu adıyla çağırır oldu")
+  end
+  # Blokta yeni atanan ad iyi'de daralmaz: `h[ad]` anahtarının tipini söyler.
+  if (wide = KEYED.match(message)) && wide[2].split(" | ").includes?(wide[1]) && column >= 1 && (key = NAMED.match(row[column - 1..-1]))
+    stop = column - 1 + key[0].size
+    made << Guess.new(name, with_line(text, line, "#{row[0...stop]}.as(#{wide[1]})#{row[stop..-1]}"), "anahtara tipi yazıldı")
   end
   # Crystal'in `gsub` bloğu ne dönerse metne çevirir.
   if YIELDS.match(message) && column >= 1 && (found = ONELINE.match(mask(row)[column - 1..-1]))
@@ -91,6 +119,15 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
     if stop < lines.size && last >= line && lines[last].starts_with?("#{pad}  ") && !lines[last].starts_with?("#{pad}   ") && !lines[last].strip.starts_with?("end")
       made << Guess.new(name, with_line(text, last + 1, "#{pad}  (#{lines[last].strip}).to_s"), "bloğun değeri `to_s` ile metne çevrildi")
     end
+  end
+  # `each`in bloğundan dönen değer atılır; iyi onun tipini ilk çağrıdakine bağlıyor.
+  if message.starts_with?("type must be ") && EACH.match(mask(row)) && (stop = closing(lines, line))
+    pad = " " * (row.size - row.lstrip.size)
+    made << Guess.new(name, (lines[0...stop] + ["#{pad}  nil"] + lines[stop..-1]).join("\n"), "`each` bloğunun değeri atıldı")
+  end
+  # Ham belleğe dokunan kod Crystal'de de dokunuyordu; iyi bunun modülde yazmasını ister.
+  if message.includes?("is not marked unsafe") && !text.starts_with?("@[Unsafe")
+    made << Guess.new(name, "@[Unsafe(\"Crystal'deki aslı da ham belleğe dokunuyor\")]\n#{text}", "modül `@[Unsafe]` oldu")
   end
   made << Guess.new(name, with_line(text, line, row.sub(INTO_IO, "\\3 << \\1.to_s(\\2)")), "`to_s(taban, io)` açıldı") if BASED.match(message) && INTO_IO.match(row)
   # Tipi yazan adım tam yolu yazdı; tür bu modülün kendisinde, kısa adıyla.
@@ -179,7 +216,7 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
   if found = UNKNOWN.match(message)
     full = found[1]
     last = full.split("::")[-1]
-    if row.strip.starts_with?("include ")
+    if row.strip.starts_with?("include ") && !(LIBRARY === row)
       files.each do |other, source|
         body = mixed(other, source, last, other == name)
         next unless body
@@ -213,7 +250,7 @@ pub def guesses(files : Hash(String, String), name : String, message : String, l
 end
 
 def declares?(source : String, name : String) : Bool
-  Regex.new("(^|\\n)pub (?:(?:abstract )?(?:class|struct|enum|alias|trait|record) #{name}\\b|#{name}\\s*=)") === source
+  Regex.new("(^|\\n)pub (?:(?:abstract )?(?:class|struct|enum|alias|trait|record|annotation) #{name}\\b|#{name}\\s*=)") === source
 end
 
 # *from*daki tek satırlık sabiti *into*nun ilk satırlarına taşır. Başka sabite dayanan taşınmaz.
@@ -261,6 +298,8 @@ def with_header(text : String, row : String) : String
   (lines[0..head] + ["", row] + lines[head + 1..-1]).join("\n")
 end
 
+# Kütüphanenin karışımı: `include JSON::Serializable` projenin `Serializable`ı değildir.
+LIBRARY  = Regex.new("^\\s*include (?:JSON|YAML|XML|HTTP|IO|Log)::")
 INCLUDED = Regex.new("^\\s*include [A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*$")
 ASKED = Regex.new(" : NoReturn # c2i$")
 
@@ -301,13 +340,17 @@ end
 pub def unfolded(text : String, files : Hash(String, String)) : String
   # Açılan gövde de başka karışım isteyebilir.
   seen = [] of String
-  while line = text.split("\n").find { |one| INCLUDED === one && !seen.includes?(one) }
+  while line = text.split("\n").find { |one| INCLUDED === one && !(LIBRARY === one) && !seen.includes?(one) }
     seen << line
     last = line.strip[8..-1].split("::")[-1]
-    next if text.includes?("module #{last}\n")
-    # Boş işaret modülü: `module Mappable; end`.
-    if files.values.any? { |one| one.split("\n").includes?("module #{last}; end") }
-      text = text.split("\n").reject { |one| one == line }.join("\n")
+    if text.includes?("module #{last}\n")
+      # `include DB::Serializable::NonStrict`: az önce açılan gövdenin içinden çıktı.
+      text = with_inner(text, line, last) if line.includes?("::")
+      next
+    end
+    # Boş işaret modülü trait oldu: `marked`.
+    if home = files.keys.find { |path| files[path].includes?("\npub trait #{last}\nend\n") }
+      text = marked(with_header(text, "import #{home}"), {last => spoken(home)})
       next
     end
     homes = files.keys.select { |path| files[path].split("\n").includes?("module #{last}") }
@@ -318,6 +361,69 @@ pub def unfolded(text : String, files : Hash(String, String)) : String
     files[homes[0]].split("\n").each { |one| text = with_header(text, one) if one.starts_with?("import ") }
   end
   text
+end
+
+KEYED   = Regex.new("^expected argument #1 to 'Hash\\(.*\\)#\\[\\][=?]?' to be ([A-Z][A-Za-z0-9_:]*), not \\(([^()]*)\\)")
+NAMED   = Regex.new("^[a-z_][A-Za-z0-9_]*")
+BLOCKED = Regex.new("^(\\s*)(?:pub |private )*def (?:self\\.)?([a-z_][A-Za-z0-9_]*[?!]?)\\((.*?)(?:, )?&\\)\\s*$")
+GIVING  = Regex.new("^(\\s*)yield (.+?)\\s*$")
+CAST    = Regex.new("\\.as\\(([A-Z][A-Za-z0-9_:]*)\\)$")
+TAKING  = Regex.new("(?:^|[ .])([a-z_][A-Za-z0-9_]*[?!]?)(?:\\(.*\\)| [^|]*)? do \\|([^|]*)\\|\\s*$")
+
+# `def f(&) ... g do |x| yield x.as(T) end`: `g` bloğunu saklıyorsa iyi içinde `yield` tanımaz.
+# Blok adıyla alınır; tipi `.as(T)`den ya da `x`i veren def'in kendi `yield`inden okunur.
+def handed(text : String, line : Int32) : String?
+  lines = text.split("\n")
+  top = line - 1
+  while top >= 0 && BLOCKED.match(lines[top]).nil?
+    return nil if top < line - 1 && lines[top].strip.starts_with?("def ")
+    top -= 1
+  end
+  found = top >= 0 ? BLOCKED.match(lines[top]) : nil
+  return nil unless found
+  stop = closing(lines, top + 1)
+  return nil unless stop
+  types : Array(String)? = nil
+  (top + 1...stop).each do |row|
+    next unless given = GIVING.match(lines[row])
+    types ||= given[2].split(", ").map { |one| handed_type(lines, top, row, one) || "" }
+    lines[row] = "#{given[1]}block.call(#{given[2]})"
+  end
+  kinds = types
+  return nil if kinds.nil? || kinds.includes?("")
+  lines[top] = lines[top].sub("&)", "&block : #{kinds.join(", ")} -> _)")
+  lines.join("\n")
+end
+
+def handed_type(lines : Array(String), top : Int32, row : Int32, given : String) : String?
+  if cast = CAST.match(given)
+    return cast[1]
+  end
+  at = row - 1
+  while at > top
+    if (taking = TAKING.match(lines[at])) && (place = taking[2].split(",").map(&.strip).index(given))
+      giver = lines.index { |one| (found = BLOCKED.match(one)) ? found[2] == taking[1] : false }
+      return nil unless giver
+      stop = closing(lines, giver + 1) || giver
+      inner = lines[giver...stop].compact_map { |one| GIVING.match(one) }.first?
+      cast = inner ? CAST.match(inner[2].split(", ")[place]? || "") : nil
+      return cast ? cast[1] : nil
+    end
+    at -= 1
+  end
+  nil
+end
+
+# *line*'ın yerine, metnin içinde duran `module name`in gövdesi.
+def with_inner(text : String, line : String, name : String) : String
+  lines = text.split("\n")
+  at = lines.index { |one| one.strip == "module #{name}" }
+  stop = at ? closing(lines, at + 1) : nil
+  return text unless at && stop
+  from = lines[at].size - lines[at].lstrip.size + 2
+  pad = " " * (line.size - line.lstrip.size)
+  body = lines[at + 1...stop].map { |one| one.size > from ? "#{pad}#{one[from..-1]}" : "" }.join("\n")
+  lines.map { |one| one == line ? body : one }.join("\n")
 end
 
 # Modülün kendi def'i ya da makrosu `pub` olur; bilerek `private` yazılana dokunulmaz.

@@ -63,9 +63,9 @@ test "what cannot move stays" do
 end
 
 test "a variable born in the body is seen by its rescue" do
-  made = exceptions("def a\n  part = false\n  x = 1\n  part = true\nrescue ex\n  p x if part\nend\n").text
-  assert_includes(made, "def a\n  part = nil\n  x = nil\n  rescued1 = attempt do\n    part = false")
-  assert_includes(exceptions("def a(x)\n  x = 1\nrescue ex\n  p x\nend\n").text, "def a(x)\n  rescued1 = attempt do")
+  made = exceptions("def a\n  x = go\n  part = true\nrescue ex\n  p x if part\nend\n").text
+  assert_includes(made, "def a\n  x = nil\n  part = nil\n  rescued1 = attempt do\n    x = go")
+  assert_includes(exceptions("def a(x)\n  x = go\nrescue ex\n  p x\nend\n").text, "def a(x)\n  rescued1 = attempt do")
 end
 
 test "letters of more than one byte do not cut a line short" do
@@ -124,4 +124,16 @@ test "a def that yields inside a block now held as a value holds its own" do
   made = relayed(text)
   assert_includes(made, "  def go(&block : Transaction -> R) forall R\n    using do |cnn|\n      cnn.tx do |t|\n        block.call(t)\n")
   assert_includes(made, "  def each(&)\n    all.each do |t|\n      yield t")
+end
+
+test "`ensure` of a class method inside a macro" do
+  given = "macro go\n  def self.all(%rs : Rows)\n    %rs.size\n  ensure\n    %rs.close\n  end\nend"
+  assert_eq("macro go\n  def self.all(%rs : Rows)\n    defer %rs.close\n    %rs.size\n  end\nend", exceptions(given).text)
+end
+
+test "what cannot fail stays outside, and several names leave a begin" do
+  text = exceptions("def a\n  data = IO::Memory.new\n  go data\nrescue IO::Error\n  data.to_s\nend").text
+  assert(text.starts_with?("def a\n  data = IO::Memory.new\n  rescued1 = attempt do\n    go data\n"))
+  text = exceptions("begin\n  # why\n  a, b = go(1,\n    2)\nensure\n  stop\nend\nsay a").text
+  assert(text.starts_with?("a, b = begin\n  rescued1 = attempt do\n    # why\n    go(1,\n"))
 end

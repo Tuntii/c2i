@@ -1,6 +1,8 @@
 module packages_test
 
-import packages::{apart_name, spaces, with_namesakes}
+import std/dir::{Dir}
+import std/file::{File}
+import packages::{apart_name, names, spaces, with_namesakes}
 
 test "full names come from the indent" do
   found = spaces("module A\n  class B\n    V_1 = 1\n    struct C::D\n    end\n  end\n  enum E\n  end\nend")
@@ -19,4 +21,17 @@ end
 
 test "a record inside a class comes with the class" do
   assert_eq("record", spaces("module A\n  class B\n    record Options, a : Int32\n  end\nend")["A::B::Options"])
+end
+
+test "a function left unexported is still found by its full name" do
+  root = File.tempfile("c2i")
+  File.delete(root)
+  Dir.mkdir_p(File.join(root, "src"))
+  Dir.mkdir_p(File.join(root, "out"))
+  File.write(File.join(root, "src/a.cr"), "module A\n  def go(x)\n  end\nend")
+  File.write(File.join(root, "out/a_all.iyi"), "module a_all\n\ndef go(x)\nend")
+  found = names(File.join(root, "src"), File.join(root, "out"))
+  ["src/a.cr", "out/a_all.iyi"].each { |path| File.delete(File.join(root, path)) }
+  ["src", "out", ""].each { |path| Dir.delete(File.join(root, path)) }
+  assert_eq("a_all::go", found.calls["A.go"]?)
 end

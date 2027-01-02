@@ -48,7 +48,7 @@ def convert():
     errors = [[k, (m[1] if m else texts[k][:300])[:300]] for k, m in first.items()]
     listed = [{"name": m, "error": texts.get(m, "")[:2500]} for m in sorted({*written(), *texts})]
     by_hand = [[r["file"], r["line"], r["id"], r["kind"], r["code"][:200]] for r in json.load(open(f"{OUT}/kalan.json", encoding="utf8")) if r["kind"] != "auto"]
-    code, text = (0, "") if NAME == "programs" else run(TOOL, "spec", f"{SRC}/spec", "--out", TESTS, "--in", OUT, *rules)
+    code, text = (0, "") if NAME == "programs" else run(TOOL, "spec", f"{SRC}/spec", "--out", TESTS, "--in", OUT, *rules, timeout=1800)
     if code:
         errors.append(["spec", text.strip()[-300:]])
     tell(status="converted", annotated=not more, modules=modules, compiled=ok, manual=manual, blockers=blockers, files_left=files, errors=errors, listed=listed, by_hand=by_hand[:400])
@@ -60,7 +60,7 @@ def written():
     for folder, inner, files in os.walk(OUT):
         inner[:] = [i for i in inner if i not in ("lib", "compat", ".paket", "spec", "olcum")]
         for f in files:
-            if f.endswith(".iyi") and not f.endswith("_test.iyi"):
+            if f.endswith(".iyi") and not f.endswith(("_test.iyi", "_run.iyi")):
                 yield os.path.relpath(f"{folder}/{f}", OUT)
 
 

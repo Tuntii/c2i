@@ -68,6 +68,7 @@
 "sort" = "sorted"
 "byte_slice" = "byte_part"
 "match!" = "must_match"
+"find!" = "must_find"
 
 # `include X` satırı, sınıfın üst sınıfı olur (sınıfın başka üst sınıfı yoksa).
 [bases]
@@ -103,9 +104,13 @@
 "Process" = "std/process::Process"
 "OptionParser" = "std/option_parser::OptionParser"
 "Log" = "std/log::Log"
+"ECR" = "std/eiy::Eiy"
 "Log::Metadata::Value" = "compat/crystal::LogValue"
 "UUID" = "std/uuid::UUID"
 "HTTP::Server" = "compat/http::HTTPServer"
+"Socket::IPAddress" = "compat/http::HTTPAddress"
+"TCPSocket" = "compat/socket::TCPSocket"
+"IO::TimeoutError" = "compat/exceptions::IOTimeoutError"
 "HTTP::Status" = "compat/http::HTTPStatus"
 "HTTP::Cookies" = "compat/http::HTTPCookies"
 "HTTP::Cookie" = "std/cookie::Cookie"
@@ -297,6 +302,55 @@ kind = "auto"
 match = '\bString\.build\b'
 why = "iyi'nin String.build'i `IO` vermez, `IO` isteyen def'e geçirilemez"
 replace = "Compat::Crystal.text_of"
+
+[[rule]]
+id = "log-capture"
+kind = "auto"
+match = '(?:::)?\bLog\.capture\b'
+why = "iyi'nin günlüğünde test yakalayıcısı yok"
+replace = "Compat::Crystal.log_capture"
+
+[[rule]]
+id = "base64-decode"
+kind = "auto"
+match = '\bBase64\.decode\('
+why = "iyi'ninki bayt değil metin döndürür"
+replace = "Compat::Crystal.base64_bytes("
+
+[[rule]]
+id = "base64-decode-string"
+kind = "auto"
+match = '\bBase64\.decode_string\('
+why = "iyi'nin `decode`u zaten metindir"
+replace = "Base64.decode("
+
+[[rule]]
+id = "caller"
+kind = "auto"
+match = '(^|[ (,=])caller($|[ ),.\[])'
+why = "iyi çağrı yığınını vermez, liste boş gelir"
+replace = "$1Compat::Crystal.caller$2"
+
+[[rule]]
+id = "own-class-name"
+kind = "auto"
+match = '\bself\.class\.(?:name|to_s)\b'
+why = "`initialize` içinde `self`in metodu çağrılırsa alanlar nil olabilir sayılır"
+replace = "Compat::Crystal.name_of(self.class)"
+
+[[rule]]
+id = "class-name"
+kind = "auto"
+match = '\.class\.(?:name|to_s)\b'
+why = "iyi'de tür adı dosyanın modülünü de taşır"
+replace = ".class_name"
+
+[[rule]]
+id = "type-name"
+kind = "auto"
+match = '@type((?:\.name)?(?:\.id)?)\.stringify\b'
+why = "makrodaki tür adı da `class_name` ile aynı yazılmalı"
+replace = '@type$1.stringify.gsub(/\b[A-Z][A-Za-z0-9]*Test::/, "")'
 
 [[rule]]
 id = "io-copy"

@@ -57,7 +57,6 @@ Bütün seçenekler için `./crystaltoiyi` yaz.
 Çoğu projede elle yapılacak iş kalır. Çevrilmeyenler:
 
 - iyi'de olmayan `backtrace`, `caller` ve `$~`
-- makro içinde açılan şablonlar: `ECR.embed`, Kemal'in `render`i
 - `previous_def` ile kütüphane metodunun yerine geçen metotlar
 - TLS ve WebSocket'in istemci tarafı
 

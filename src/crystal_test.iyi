@@ -1,5 +1,6 @@
 module crystal_test
 
+import std/log::{Log}
 import std/time::{Time}
 import std/slice::{Bytes}
 import std/file::{File}
@@ -285,4 +286,58 @@ test "encoding keeps the bytes its block keeps" do
   assert_eq("a%20%62/%C5%9F", io.to_s)
   assert_eq(3, "a b c".last_at(' '))
   assert_eq(1, "a b c".first_at(" "))
+end
+
+test "arrays of tuples compare member by member" do
+  assert([{1, 2}] == [{1_i64, 2_i64}])
+  assert(!([{1, 2}] == [{1_i64, 3_i64}]))
+end
+
+test "`times` without a block is a list" do
+  assert_eq("  ", 2.times.map { " " }.join(""))
+end
+
+test "base64 gives bytes" do
+  assert_eq("a\u0001".to_slice, Compat::Crystal.base64_bytes("YQE="))
+end
+
+test "what is logged in a block is asked in order" do
+  Compat::Crystal.log_capture("db") do |logs|
+    Log.for("db").debug("one", query: "42")
+    Log.for("web").info("other")
+    Log.for("db.pool").info("two")
+    assert_eq("42", logs.check(:debug, /^on/).entry.data[:query])
+    logs.next(:info, "two")
+    logs.empty
+  end
+end
+
+test "a hash walked with its index" do
+  rows = [] of String
+  {"a" => 1, "b" => 2}.each_with_index { |(key, value), at| rows << "#{at}#{key}#{value}" }
+  assert_eq(["0a1", "1b2"], rows)
+end
+
+test "a pattern replaced with a character" do
+  assert_eq("a.b.", "a1b2".gsub(/[0-9]/, '.'))
+end
+
+test "must_find is Crystal's find!" do
+  assert_eq("b2", ["a1", "b2"].must_find(&.starts_with?("b")))
+end
+
+class NamedEarly
+  @a : Int32
+
+  def initialize(given : Int32?)
+    raise Compat::Crystal.name_of(self.class) unless given
+    @a = given
+  end
+
+  getter a : Int32
+end
+
+test "a class's name inside initialize leaves its fields certain" do
+  assert_eq(1, NamedEarly.new(1).a + 0)
+  assert_eq("NamedEarly", NamedEarly.new(1).class_name)
 end

@@ -21,6 +21,23 @@ PLAIN = {"CRYSTAL_PATH" => nil} of String => String?
 
 # Modülün kalan ilk hatası; nil: derleniyor. `edits` yapılan düzeltmeleri sayar.
 pub def mend(iyi : String, into : String, name : String, edits : Array(String)) : String?
+  return nil unless stuck(iyi, into, name, edits, 0)
+  # Soru dururken bakılır: silinince ilk hata yine "dönüş tipi yok" olurdu.
+  result = Process.run(iyi, ["check", "--no-color", name], chdir: into, env: PLAIN)
+  unask(into, name)
+  return result.message unless result.is_a?(ProcessResult)
+  result.success? ? nil : (result.stderr + result.stdout).strip
+end
+
+# Onarılabilen her şey onarılır; takıldığı yerde derleyicinin sözü döner.
+# Testin çalıştırdığı program da modüller gibi onarılır.
+pub def mend_program(iyi : String, into : String, name : String) : Nil
+  stuck(iyi, into, name, [] of String, 0)
+  unask(into, name)
+end
+
+def stuck(iyi : String, into : String, name : String, edits : Array(String), deep : Int32) : String?
+  said = ""
   60.times do
     asked = Process.run(iyi, ["check", "-f", "json", name], chdir: into, env: PLAIN)
     return asked.message unless asked.is_a?(ProcessResult)
@@ -29,13 +46,129 @@ pub def mend(iyi : String, into : String, name : String, edits : Array(String)) 
       next
     end
     said = asked.stdout + asked.stderr
-    break unless fixed?(into, said, edits) || guessed?(iyi, into, name, said, edits)
+    break unless fixed?(into, said, edits) || guessed?(iyi, into, name, said, edits, deep)
   end
-  # Soru dururken bakılır: silinince ilk hata yine "dönüş tipi yok" olurdu.
-  result = Process.run(iyi, ["check", "--no-color", name], chdir: into, env: PLAIN)
-  unask(into, name)
-  return result.message unless result.is_a?(ProcessResult)
-  result.success? ? nil : (result.stderr + result.stdout).strip
+  said
+end
+
+TEST = Regex.new("^(?:( *)test .* do|(?:pub |private |abstract )*(?:class|struct) .*)\\s*$")
+
+# Testi onarır. Onarılamayan tek `test` bloğu ya da sınıf kenara konur, ötekilere bakılır, sonda
+# hepsi yerine döner: bir testin hatası öbürlerininkini gizlemesin.
+#
+# *lessons*: bütün testlere gömülen yardımcı bir kez onarılır; onarılan parça sonraki dosyaya
+# hazır yazılır, onarılamayan (değeri "") hemen kenara konur.
+pub def mend_test(iyi : String, into : String, name : String, edits : Array(String), lessons : Hash(String, String) = {} of String => String) : Nil
+  aside = [] of String
+  path = File.join(into, name)
+  given = File.read?(path)
+  return unless given.is_a?(String)
+  lessons.each do |old, better|
+    before, found, after = given.partition(old)
+    next if found.empty? || !(before.empty? || before.ends_with?("\n"))
+    given = "#{before}#{better.empty? ? "# c2i kenar #{aside.size}" : better}#{after}"
+    aside << old if better.empty?
+  end
+  File.write(path, given)
+  40.times do
+    said = stuck(iyi, into, name, edits, 0)
+    unask(into, name)
+    text = File.read?(path)
+    break unless said && text.is_a?(String)
+    lines = text.split("\n")
+    spots = errors_in(said).select { |one| (one["file"].as_s? || "").ends_with?(name) }
+    block = spots.compact_map { |one| block_at(lines, (one["line"].as_i? || 0).to_i) }.first?
+    break unless block
+    from, stop = block
+    missing = MISSING.match(said)
+    # Aynı adı arayan öbür testler de derlenmez, tek tek sorulmaz.
+    blocks = missing ? calling(lines, missing[1]) : [] of Tuple(Int32, Int32)
+    blocks = [block] unless blocks.includes?(block)
+    blocks.reversed.each do |first, last|
+      aside << lines[first..last].join("\n")
+      lines = lines[0...first] + ["# c2i kenar #{aside.size - 1}"] + lines[last + 1..-1]
+    end
+    File.write(path, lines.join("\n"))
+  end
+  text = File.read?(path)
+  return unless text.is_a?(String)
+  text = text.split("\n").map { |line| line.starts_with?("# c2i kenar ") ? aside[line[12..-1].to_i] : line }.join("\n")
+  File.write(path, text)
+  learn(given.split("\n").map { |line| line.starts_with?("# c2i kenar ") ? aside[line[12..-1].to_i] : line }.join("\n"), text, lessons)
+  aside.each { |one| lessons[one] = "" unless one.starts_with?("test ") || one.includes?("\ntest ") || one.size < 20 }
+end
+
+MISSING = Regex.new("undefined (?:local variable or )?method '([a-z_][A-Za-z0-9_]*[?!]?)' for [A-Za-z0-9_]+:Module")
+PIECE = Regex.new("^(?:pub |private |abstract )*(?:def|class|struct|module|macro|enum) ")
+
+# *name*'i çağıran `test` bloklarının yerleri.
+pub def calling(lines : Array(String), name : String) : Array(Tuple(Int32, Int32))
+  word = Regex.new("(^|[^A-Za-z0-9_.:@])#{Regex.escape(name)}(?:[^A-Za-z0-9_?!:]|$)")
+  found = [] of Tuple(Int32, Int32)
+  lines.each_with_index do |line, index|
+    next unless line.starts_with?("test ") && (block = block_at(lines, index + 1))
+    found << block if lines[block[0]..block[1]].any? { |one| word === mask(one) }
+  end
+  found
+end
+
+# En dıştaki def ve türler, sırayla.
+def pieces(text : String) : Array(String)
+  found = [] of String
+  open : Int32? = nil
+  lines = text.split("\n")
+  lines.each_with_index do |line, index|
+    if from = open
+      if line == "end"
+        found << lines[from..index].join("\n")
+        open = nil
+      end
+    elsif PIECE === line && !line.ends_with?("; end")
+      open = index
+    end
+  end
+  found
+end
+
+# Onarımın değiştirdiği parçalar: eskisi -> yenisi.
+pub def learn(before : String, after : String, lessons : Hash(String, String)) : Nil
+  old = pieces(before)
+  better = pieces(after)
+  return unless old.size == better.size
+  old.each_with_index { |one, index| lessons[one] = better[index] if one != better[index] }
+end
+
+# *line*'ı saran `test ... do` bloğunun ya da en dıştaki sınıfın ilk ve son satırı, sıfırdan.
+pub def block_at(lines : Array(String), line : Int32) : Tuple(Int32, Int32)?
+  from = line - 1
+  while from >= 0 && from < lines.size
+    if found = TEST.match(mask(lines[from]))
+      stop = from + 1
+      while stop < lines.size && lines[stop] != "#{found[1]?}end"
+        stop += 1
+      end
+      return {from, stop} if stop < lines.size && stop >= line - 1
+      break
+    end
+    from -= 1
+  end
+  # Yardımcının kendi def'i ya da `do` bloğu.
+  from = line - 1
+  while from >= 0 && from < lines.size
+    row = lines[from]
+    if !row.empty? && !row.starts_with?(" ") && row != "end"
+      return nil if row.starts_with?("import ") || row.starts_with?("module ") || row.starts_with?("#") || row.starts_with?("@[")
+      stop = from
+      if PIECE === row || row.ends_with?(" do")
+        while stop < lines.size && lines[stop] != "end"
+          stop += 1
+        end
+      end
+      return stop < lines.size && stop >= line - 1 ? {from, stop} : nil
+    end
+    from -= 1
+  end
+  nil
 end
 
 def errors_in(said : String) : Array(Any)
@@ -49,19 +182,22 @@ def still?(now : Int32, before : Int32, grown : Int32) : Bool
   now == before || now == before + grown
 end
 
-def sound?(iyi : String, into : String, name : String) : Bool
+# Adayın dokunduğu öbür modül de derlenmeli. Yeni açılan def'in gövdesine derleyici ilk kez
+# bakar ve orada başka hata bulabilir: o modül de onarılır, onarılamazsa aday geri alınır.
+def sound?(iyi : String, into : String, name : String, edits : Array(String), deep : Int32) : Bool
   asked = Process.run(iyi, ["check", name], chdir: into, env: PLAIN)
-  asked.is_a?(ProcessResult) && asked.success?
+  return false unless asked.is_a?(ProcessResult)
+  asked.success? || deep < 2 && stuck(iyi, into, name, edits, deep + 1).nil?
 end
 
 # Adayı yazar, derleyiciye sorar; aynı hata aynı dosyada sürüyorsa ya da
 # dokunduğu öbür modül bozulduysa geri alır.
-def guessed?(iyi : String, into : String, name : String, said : String, edits : Array(String)) : Bool
+def guessed?(iyi : String, into : String, name : String, said : String, edits : Array(String), deep : Int32) : Bool
   root = "#{into.gsub("\\", "/")}/"
   files = {} of String => String
   Dir.glob("#{root}**/*.iyi").each do |path|
     short = path.gsub("\\", "/")[root.size..-1].chomp(".iyi")
-    next if short.starts_with?("compat/") || short.starts_with?("lib/") || short.starts_with?(".paket/") || short.ends_with?("_test")
+    next if short.starts_with?("compat/") || short.starts_with?("lib/") || short.starts_with?(".paket/") || short.ends_with?("_test") && short != name.chomp(".iyi")
     text = File.read?(path)
     files[short] = text if text.is_a?(String)
   end
@@ -74,17 +210,19 @@ def guessed?(iyi : String, into : String, name : String, said : String, edits : 
     line = (error["line"].as_i? || 0).to_i
     guesses(files, short, message, line, (error["column"].as_i? || 0).to_i).each do |guess|
       next if guess.text == files[guess.path]
+      tried = [] of String
       target = "#{root}#{guess.path}.iyi"
       File.write(target, guess.text)
       other = guess.with_path
       File.write("#{root}#{other}.iyi", guess.with_text) if other
       asked = Process.run(iyi, ["check", "-f", "json", name], chdir: into, env: PLAIN)
-      if asked.is_a?(ProcessResult) && (asked.success? || errors_in(asked.stdout + asked.stderr).none? { |one| (one["message"].as_s? || "").starts_with?("import cycle") || one["message"].as_s? == message && (one["file"].as_s? || "").gsub("\\", "/") == path && still?((one["line"].as_i? || 0).to_i, line, guess.path == short ? guess.text.count('\n') - files[short].count('\n') : 0) }) && (guess.path == short || sound?(iyi, into, "#{guess.path}.iyi")) && (other.nil? || sound?(iyi, into, "#{other}.iyi"))
+      if asked.is_a?(ProcessResult) && (asked.success? || errors_in(asked.stdout + asked.stderr).none? { |one| (one["message"].as_s? || "").starts_with?("import cycle") || one["message"].as_s? == message && (one["file"].as_s? || "").gsub("\\", "/") == path && still?((one["line"].as_i? || 0).to_i, line, guess.path == short ? guess.text.count('\n') - files[short].count('\n') : 0) }) && (guess.path == short || sound?(iyi, into, "#{guess.path}.iyi", tried, deep)) && (other.nil? || sound?(iyi, into, "#{other}.iyi", tried, deep))
+        tried.each { |one| edits << one }
         edits << "`#{guess.path}.iyi`: #{guess.what} (#{short}.iyi:#{line})"
         return true
       end
-      File.write(target, files[guess.path])
-      File.write("#{root}#{other}.iyi", files[other]) if other
+      # İçerideki onarım başka modüllere de dokunmuş olabilir.
+      files.each { |one, text| File.write("#{root}#{one}.iyi", text) if File.read?("#{root}#{one}.iyi") != text }
     end
   end
   false

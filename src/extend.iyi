@@ -454,6 +454,24 @@ pub def carried(text : String, known : Array(String)) : String
   in_macros(text) { |line| line.gsub(calls, "\\1Compat::Exceptions.\\2\\3").gsub(types, "\\1Compat::Exceptions::\\2\\3") }
 end
 
+BLANK  = Regex.new("(?:^|\\n)module ([A-Z][A-Za-z0-9_]*); end(?:\\n|$)")
+
+# Boş işaret modülleri: `module Mappable; end`.
+pub def marks(text : String) : Array(String)
+  text.scan(BLANK).map { |found| found[1] }
+end
+
+# İşaret iyi'de boş bir trait'tir, `include`u da `impl`. *all*: işaretin adı -> sahibinin adı.
+pub def marked(text : String, all : Hash(String, String)) : String
+  return text if all.empty?
+  text = text.gsub(BLANK, "\npub trait \\1\nend\n")
+  mixing = Regex.new("^( *)include (?:::)?(?:[A-Z][A-Za-z0-9_]*::)*(#{all.keys.join("|")})$")
+  text.split("\n").map do |line|
+    found = mixing.match(line)
+    found ? "#{found[1]}impl #{all[found[2]]}::#{found[2]} for self\n#{found[1]}end" : line
+  end.join("\n")
+end
+
 def in_macros(text : String, & : String -> String) : String
   pad = nil.as(String?)
   text.split("\n").map do |line|

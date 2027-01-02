@@ -12,7 +12,9 @@ TYPED   = Regex.new("^def [a-z_][A-Za-z0-9_]*[?!]?(?:\\(.*\\))? : \\S")
 FIXED   = Regex.new("^[A-Z][A-Za-z0-9_]*\\s*=[^=]")
 ORDER   = Regex.new("^(\\s*def\\s+<=>\\(other(?:\\s*:\\s*[^)]+)?\\))\\s*$")
 LEVEL   = Regex.new("^(\\s*)def\\s+[a-z_{]")
-RESULT  = Regex.new("(\\)|def\\s+\\S+)\\s*:\\s*[A-Z(]")
+MACRO_OPENS = Regex.new("\\{%-?\\s*(?:for|if|unless|begin)\\b")
+MACRO_ENDS  = Regex.new("\\{%-?\\s*end\\b")
+RESULT  = Regex.new("(\\)|def\\s+\\S+)\\s*:\\s*(?:::)?[A-Z(]")
 GUESSES = {
   Regex.new("([(\\s][a-z_][a-z0-9_]*) = (Program\\.args|ARGV)\\b") => "\\1 : Array(String) = \\2",
   Regex.new("([(\\s][a-z_][a-z0-9_]*) = (true|false)\\b")          => "\\1 : Bool = \\2",
@@ -23,7 +25,7 @@ SETTER  = Regex.new("^(\\s*)setter\\s+([a-z_][a-z0-9_]*)\\s*:\\s*(.+?)\\s*$")
 SURE    = Regex.new("^(\\s*)(private )?(getter|property)!\\s+@?([a-z_][a-z0-9_]*)(?:\\s*:\\s*(.+?))?\\s*$")
 HASHED  = Regex.new("^(\\s*)def_hash\\s+(.+?)\\s*$")
 HANDED  = Regex.new("^(\\s*)(private )?delegate\\s+(.+?),\\s*to:\\s*(.+?)\\s*$")
-EQUAL   = Regex.new("^(\\s*)def_equals_and_hash\\s+(.+?)\\s*$")
+EQUAL   = Regex.new("^(\\s*)def_equals(?:_and_hash)?\\s+(.+?)\\s*$")
 # `migrate --annotate` parametreye testte gördüğü tek tipi yazar; kaynak her `IO`yu alıyordu.
 SEEN    = Regex.new("([(,]\\s*[a-z_][A-Za-z0-9_]* : )::(?:String::Builder|IO::Memory)([,)])")
 SUNK    = Regex.new("(\\)) : \\(?(?:::[A-Za-z:]+ \\| )*::(?:String::Builder|IO::Memory)(?: \\| ::Nil)?\\)?$")
@@ -33,6 +35,19 @@ SPLIT   = Regex.new("\\(((?:[^(){}]|\\{\\{[^}]*\\}\\})*)(\\{% (?:if|unless) [^%]
 CLASSED = Regex.new("^(\\s*)class_(getter|property) ([a-z_][a-z0-9_]*) : ([^={]+?)( = .+)?$")
 SHARED  = Regex.new("^class_getter[ (]([a-z_][a-z0-9_]*)\\)?\\s*(?::\\s*[^{]+)?\\{\\s*(([A-Z][A-Za-z0-9_:]*)\\.new.*?)\\s*\\}\\s*$")
 VERSION = Regex.new("\\{\\{\\s*`shards version[^`]*`[^}]*\\}\\}")
+
+# `def_equals a, b` satırının yazılmış hâli. nil: o satır değil.
+pub def equality(line : String) : Array(String)?
+  found = EQUAL.match(line)
+  found ? equality(found[1], found[2]) : nil
+end
+
+def equality(pad : String, names : String) : Array(String)
+  fields = names.split(",").map(&.strip)
+  same = fields.map { |field| "#{field} == other.#{field}" }.join(" && ")
+  ["#{pad}def ==(other : self) : Bool", "#{pad}  #{same}", "#{pad}end", "",
+   "#{pad}def hash : Int32", "#{pad}  {#{fields.join(", ")}}.hash", "#{pad}end"]
+end
 
 struct Type
   getter depth : Int32
@@ -141,8 +156,12 @@ pub def shapes(text : String, version : String) : String
   body = [] of String
   open = [] of Type
   impls = [] of String
+  # `{% for %}` içindeki `end` onu saran sınıfınki değildir, girintisi öyle dese de.
+  inside = 0
+  since = [] of Int32
   codes.each_with_index do |code, index|
     line = lines[index]
+    inside += code.scan(MACRO_OPENS).size - code.scan(MACRO_ENDS).size if code.includes?("{%")
     if code.strip.empty?
       body << line
       next
@@ -164,6 +183,7 @@ pub def shapes(text : String, version : String) : String
     end
     if type = OPEN.match(code)
       open << Type.new(depth, type[2], type[3]? || "", type[4]? || "")
+      since << inside
       if type[4]? == "IO"
         line = line.rstrip.chomp("IO") + "CustomIO"
       end
@@ -184,11 +204,7 @@ pub def shapes(text : String, version : String) : String
       next
     end
     if (equal = EQUAL.match(code)) && !open.empty?
-      pad = equal[1]
-      fields = equal[2].split(",").map(&.strip)
-      same = fields.map { |field| "#{field} == other.#{field}" }.join(" && ")
-      body << "#{pad}def ==(other : self) : Bool" << "#{pad}  #{same}" << "#{pad}end" << ""
-      body << "#{pad}def hash : Int32" << "#{pad}  {#{fields.join(", ")}}.hash" << "#{pad}end"
+      equality(equal[1], equal[2]).each { |one| body << one }
       next
     end
     if (sure = SURE.match(code)) && !open.empty?
@@ -223,8 +239,9 @@ pub def shapes(text : String, version : String) : String
       line = "#{kept} = #{shared[2]}\n\npub def #{shared[1]} : #{shared[3]}\n  #{kept}\nend"
     end
     body << line
-    if code.strip == "end" && !open.empty? && open[-1].depth == depth
+    if code.strip == "end" && !open.empty? && open[-1].depth == depth && since[-1] == inside
       open.pop
+      since.pop
       if depth == 0 && !impls.empty?
         impls.each { |one| body << "" << one }
         impls = [] of String

@@ -1,10 +1,11 @@
 module convert_test
 
+import std/regex::{Regex}
 import std/file::{File}
 import mask::{source?}
 import rules::{Rules, DEFAULT}
 import packages::{Names}
-import convert::{decided, loosened, rewrite, unrolled, widened}
+import convert::{decided, jsoned, loosened, rewrite, unrolled, widened, kept_nil, named, typed_lazy, giving_back}
 
 def converted(text : String, extra : String = "") : String
   rules = Rules.new
@@ -158,4 +159,50 @@ test "Enumerable is the library's, and not a part of a union" do
   assert_includes(converted("module a\n\nclass B\n  def go(x : Enumerable, y : Int32)\n  end\nend"), "  def go(x, y : Int32)")
   two = "class B\n  def go(x : Enumerable)\n  end\n\n  def go(x)\n  end\nend"
   assert_eq(two, loosened(two))
+end
+
+test "a list of numbers of one type" do
+  assert(converted("x = UInt8[0x53, 1]\ny : UInt8[16]").includes?("x = ([0x53, 1] of UInt8)\ny : UInt8[16]"))
+end
+
+test "a written value turned to JSON" do
+  assert_eq("x = json_text({a: \"}\", b: [1]})\nf(json_text([{a: 1}]))\ng(2).to_json", jsoned("x = {a: \"}\", b: [1]}.to_json\nf([{a: 1}].to_json)\ng(2).to_json"))
+end
+
+test "a class named in text, and a choice that no longer narrows" do
+  assert_eq("\"no \#{Compat::Crystal.name_of(self.class)} for \#{x}\"", named("\"no \#{self.class} for \#{x}\""))
+  assert_eq("  @a = (kept = %var{key}).is_a?(Nil) ? {{value[:default]}} : kept", kept_nil("  @a = %var{key}.is_a?(Nil) ? {{value[:default]}} : %var{key}"))
+  assert_eq("a.is_a?(Nil) ? 1 : b", kept_nil("a.is_a?(Nil) ? 1 : b"))
+end
+
+test "a template opened in a macro names its library in full" do
+  rules = Rules.new
+  rules.add(DEFAULT)
+  assert_includes(rewrite("module a\n\nECR.embed {{ file }}, io", rules)[0], "\n::Std::Eiy::Eiy.embed {{ file }}, io")
+end
+
+test "a lazy getter's collection becomes a typed def" do
+  made = typed_lazy("  getter(a) {\n    [\n      b,\n    ] of String -> String?\n  }")
+  assert_includes(made, "  def a : Array(String -> String?)\n    @a ||= make_a\n  end")
+  assert(made.ends_with?("private def make_a : Array(String -> String?)\n    [\n      b,\n    ] of String -> String?\n  end"))
+  assert_eq("getter(a) {\n  b\n}", typed_lazy("getter(a) {\n  b\n}"))
+end
+
+test "the emoji class is written out" do
+  made = rewrite("module a\n\nX = /[a\\p{Emoji_Presentation}]/", Rules.new)[0]
+  inside = made.partition("/")[2].partition("/")[0]
+  assert(!Regex.new(inside).match("😀").nil?)
+  assert(Regex.new(inside).match("b1").nil?)
+end
+
+test "a possessive count gives back" do
+  assert_eq("A = /a{0,1}:{2}b+/", giving_back("A = /a{0,1}+:{2}+b+/"))
+  assert_eq("x = {1}+y", giving_back("x = {1}+y"))
+end
+
+test "a type's name in a macro drops the test's module as class_name does" do
+  rules = Rules.new
+  rules.add(DEFAULT)
+  cut = ".stringify.gsub(/\\b[A-Z][A-Za-z0-9]*Test::/, \"\")"
+  assert_includes(rewrite("module a\n\nmacro told\n  add({{ @type.stringify }}, {{ @type.name.stringify }})\nend", rules)[0], "add({{ @type#{cut} }}, {{ @type.name#{cut} }})")
 end

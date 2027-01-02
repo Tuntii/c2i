@@ -1,0 +1,23 @@
+module socket_test
+
+import std/socket::{IyiSocket}
+import std/time
+import compat/crystal
+import compat/exceptions::{IOTimeoutError, raised}
+import compat/socket::{TCPSocket}
+
+test "a socket reads what came and times out after it" do
+  server = IyiSocket.listen("127.0.0.1", 0)
+  TCPSocket.open("127.0.0.1", server.local_port) do |socket|
+    socket << "ping"
+    other = server.accept
+    raise "no peer" unless other.is_a?(IyiSocket)
+    assert_eq("ping", other.read(10))
+    other.write("pong")
+    assert_eq("pong", socket.read_bytes(10))
+    socket.read_timeout = 50.milliseconds
+    raised(IOTimeoutError) { socket.read_bytes(10) }
+    nil
+  end
+  server.close
+end

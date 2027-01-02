@@ -4,6 +4,7 @@
 module compat/exceptions
 
 import std/time::{Time}
+import std/regex::{Regex}
 
 pub class Exception
   @said : String?
@@ -73,6 +74,9 @@ pub class IOError < Exception
 end
 
 pub class EOFError < IOError
+end
+
+pub class IOTimeoutError < IOError
 end
 
 pub class FileError < IOError
@@ -157,7 +161,7 @@ pub def attempt(&block : -> T) : T | Exception forall T
 end
 
 # Crystal'in `expect_raises`i: testte, beklenen hata fırlamadıysa durdurur.
-pub def raised(type : T.class, said : String? = nil, &block : -> _) : T forall T
+pub def raised(type : T.class, said : String | Regex | Nil = nil, &block : -> _) : T forall T
   found = attempt { block.call; nil }
   raise "#{type} bekleniyordu, hata çıkmadı" if found.nil?
   # Kütüphanenin panic'i türsüzdür; `rescue`da olduğu gibi kütüphane hatası sayılır.
@@ -165,6 +169,7 @@ pub def raised(type : T.class, said : String? = nil, &block : -> _) : T forall T
     found = T.new(found.message) if found.is_a?(Foreign)
   {% end %}
   raise "#{type} bekleniyordu, #{found.class}: #{found.message}" unless found.is_a?(T)
-  raise "#{said.inspect} bekleniyordu: #{found.message.inspect}" if said && !found.message.includes?(said)
+  told = said.is_a?(Regex) ? said === found.message : said.is_a?(String) ? found.message.includes?(said) : true
+  raise "#{said.inspect} bekleniyordu: #{found.message.inspect}" unless told
   found
 end

@@ -21,3 +21,13 @@ test "an inner alias does not hide the outer class" do
   source = "module K\n  class R\n    alias F = Int32\n    x : F\n    y : K::F::B\n  end\nend"
   assert_eq("class R\n  alias FAlias = Int32\n  x : FAlias\n  y : F::B\nend", unshadowed("class R\n  alias F = Int32\n  x : F\n  y : F::B\nend", {"r.cr" => source}))
 end
+
+test "a union covers what another module's function takes" do
+  sources = {
+    "a.cr"   => "module A\n  def self.parse(x : Int32 | String)\n    B::Parser.parse(x)\n  end\nend",
+    "a/p.cr" => "module A\n  module B::Parser\n    def parse(x : String)\n      x\n    end\n  end\nend",
+  }
+  made = parted("module a\n# ── a.cr ──\npub def parse(x : Int32 | String)\n  A.parse(x)\nend\n# ── a/p.cr ──\npub def parse(x : String)\n  x\nend", sources)
+  assert_eq(["A::B::Parser.parse -> b_parser_parse"], made.renamed)
+  assert_includes(made.text, "A.b_parser_parse(x)")
+end
